@@ -268,16 +268,27 @@ test('頁面在背景時別台改了資料：切回前景立刻補上，不必�
   assert.ok(Date.now() - start < 1000)
 })
 
-test('區域網路上的手機只有遙控權限，仍能切獎、開獎並把得主存進電腦', { timeout: 20000 }, async () => {
+/* ---------------- 區域網路上的手機：只送出開始與停止，得主由電腦上的視窗抽出 ---------------- */
+
+const sameWinners = (d) => d.live.snapshot.winners.map((w) => w.id).join() === readFile('records').map((r) => r.person.id).join()
+const knowsStage = (d) => until(() => d.live.peers.some((p) => p.role === 'stage'), '認得大螢幕', 5000)
+
+test('區域網路上的手機只有遙控權限：切獎、按開始與停止，由電腦抽出得主並存檔', { timeout: 20000 }, async () => {
   const stage = await device('stage')
   const phone = await device('remote', '192.168.1.77')
   assert.equal(phone.data.people.length, 40, '手機配對後取得名單')
   phone.data.setBatch(3)
   await phone.app.flushPersistenceNow()
   assert.equal(readFile('settings').batch, 3)
-  await drawOnce(phone)
-  await until(() => readFile('records').length === 3, '手機開出的得主寫入電腦')
-  await until(() => stage.data.records.length === 3 && stage.live.snapshot.phase === 'done', '大螢幕同步揭曉')
+  phone.live.startDraw()
+  assert.equal(phone.live.snapshot.phase, 'rolling')
+  await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+  phone.live.stopDraw()
+  assert.equal(phone.data.records.length, 0, '手機自己不抽')
+  await until(() => readFile('records').length === 3, '電腦抽出的得主寫入')
+  await until(() => phone.live.snapshot.phase === 'done' && phone.data.records.length === 3, '手機看到結果')
+  assert.equal(stage.live.snapshot.ownerId, stage.app.CLIENT_ID, '這一輪由大螢幕開出')
+  assert.ok(sameWinners(phone) && sameWinners(stage))
   assert.ok(winnersUnique())
   // 手機端被動過手腳（例如改掉名單）也寫不進去，並會被電腦上的資料蓋回來
   phone.data.applyRemote({ people: [] })
@@ -286,7 +297,7 @@ test('區域網路上的手機只有遙控權限，仍能切獎、開獎並把�
   await until(() => phone.data.people.length === 40, '手機回到電腦上的名單')
 })
 
-test('手機用過期資料抽到已中獎的人：這一輪不採用，畫面回到待機', { timeout: 20000 }, async () => {
+test('手機的資料過期時按開始：電腦用自己的名單判斷，不會重複抽到人', { timeout: 20000 }, async () => {
   const save = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
   await save({ people: people.slice(0, 5) })
   const stage = await device('stage')
@@ -298,52 +309,202 @@ test('手機用過期資料抽到已中獎的人：這一輪不採用，畫面�
   phone.dropMissed()
   phone.wake()
   assert.equal(phone.data.records.length, 0, '手機還以為沒有人中過獎')
-  await drawOnce(phone)
-  assert.equal(phone.live.snapshot.phase, 'done')
-  await until(() => stage.live.snapshot.roundId === phone.live.snapshot.roundId, '大螢幕跟著顯示手機開出的這一輪')
-  phone.readsFail = false
-  await until(() => phone.live.snapshot.phase === 'idle' && phone.data.records.length === 5, '手機取消這一輪並補回記錄')
-  await until(() => stage.live.snapshot.phase === 'idle', '大螢幕不再顯示不算數的得主')
+  phone.live.startDraw()
+  assert.equal(phone.live.snapshot.phase, 'rolling')
+  await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+  phone.live.stopDraw()
+  await until(() => stage.live.snapshot.phase === 'idle' && phone.live.snapshot.phase === 'idle', '電腦發現已經沒有人可抽，取消這一輪')
   assert.equal(readFile('records').length, 5)
   assert.ok(winnersUnique())
 })
 
-test('被退回的一輪之後讀不到電腦上的資料：連線恢復後仍會補回正確的記錄', { timeout: 20000 }, async () => {
-  const save = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
-  await save({ people: people.slice(0, 5) })
-  const stage = await device('stage')
+test('手機端被動手腳、自己寫入得主：電腦不收，手機上的資料會被改回來', { timeout: 20000 }, async () => {
+  await device('stage')
   const phone = await device('remote', '192.168.1.79')
-  phone.asleep = true
-  phone.readsFail = true
-  await drawOnce(stage)
-  await until(() => readFile('records').length === 5, '第一輪寫入')
-  await drawOnce(phone) // 寫入被退回，接著的補拉也失敗
-  await wait(1000)
-  assert.notEqual(phone.data.records.map((r) => r.id).join(), readFile('records').map((r) => r.id).join(), '此時手機上還是被退回的那一輪')
+  phone.readsFail = true // 寫入被退回後，接著的補拉也失敗
+  phone.data.pushRecords([{ id: 'fake-1', person: { ...people[0] }, prizeId: 'p', prizeName: '普獎', gift: '禮盒', round: 'fake-round', time: new Date().toISOString() }])
+  await phone.app.flushPersistenceNow()
+  await wait(500)
+  assert.equal(readFile('records').length, 0)
+  assert.equal(phone.data.records.length, 1, '此時手機上還留著那一筆')
   phone.readsFail = false
-  await until(() => phone.data.records.map((r) => r.id).join() === readFile('records').map((r) => r.id).join(), '輪詢補回電腦上的記錄', 6000)
+  await until(() => phone.data.records.length === 0, '輪詢改回電腦上的記錄', 6000)
 })
 
-test('手機離線時抽的一輪事後被退回：不會打斷大螢幕正在進行的下一輪', { timeout: 20000 }, async () => {
-  const save = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
-  await save({ people: people.slice(0, 6) })
-  const stage = await device('stage')
+test('電腦上沒有開著的視窗時：手機不會自己開獎或取消；電腦開了視窗後再按一次停止就開獎', { timeout: 20000 }, async () => {
   const phone = await device('remote', '192.168.1.80')
+  phone.live.startDraw()
+  assert.equal(phone.live.snapshot.phase, 'rolling')
+  phone.live.stopDraw()
+  await wait(4500) // 超過等待時間
+  assert.equal(phone.live.snapshot.phase, 'rolling', '手機不能替電腦決定這一輪的結果')
+  assert.equal(readFile('records').length, 0)
+  const stage = await device('stage')
+  await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕從手機得知正在滾動', 5000)
+  phone.live.stopDraw()
+  await until(() => readFile('records').length === 5, '電腦開獎')
+  await until(() => phone.live.snapshot.phase === 'done' && sameWinners(phone), '手機看到結果')
+})
+
+test('手機按停止後收不到結果（鎖屏、訊號不穩）：已開出的得主不會被手機取消', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const phone = await device('remote', '192.168.1.84')
+  phone.live.startDraw()
+  await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+  phone.live.stopDraw()
   phone.asleep = true
+  await until(() => readFile('records').length === 5, '電腦開獎')
+  await wait(4500) // 手機等不到結果的這段時間
+  phone.dropMissed()
+  phone.wake()
+  await until(() => phone.live.snapshot.phase === 'done' && sameWinners(phone), '手機補上結果', 8000)
+  assert.equal(stage.live.snapshot.phase, 'done', '大螢幕上的得主不可被清掉')
+  assert.ok(sameWinners(stage))
+})
+
+test('電腦一時沒有回應、過一陣子才開獎：手機不會先宣告取消', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const phone = await device('remote', '192.168.1.85')
+  phone.live.startDraw()
+  await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+  stage.asleep = true
+  phone.live.stopDraw()
+  await wait(4500)
+  assert.equal(phone.live.snapshot.phase, 'rolling', '結果還沒出來，手機維持滾動')
+  stage.wake()
+  await until(() => readFile('records').length === 5, '電腦開獎')
+  await until(() => [stage, phone].every((d) => d.live.snapshot.phase === 'done' && sameWinners(d)), '兩台都顯示得主')
+  await wait(500)
+  assert.equal(rounds(), 1)
+})
+
+test('手機沒有回應時，自動停止仍由電腦計時', { timeout: 20000 }, async () => {
+  const setAutoStop = (autoStopSeconds) => fetch(`${base}/api/state`, {
+    method: 'PATCH', body: JSON.stringify({ settings: { draw: { ...readFile('settings').draw, autoStopSeconds } } }),
+  })
+  await setAutoStop(1)
+  try {
+    const stage = await device('stage')
+    const phone = await device('remote', '192.168.1.86')
+    phone.live.startDraw()
+    await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+    phone.offline = true // 手機鎖屏或斷線，它自己的計時器幫不上忙
+    await until(() => readFile('records').length === 5, '時間到由電腦開獎', 5000)
+  } finally {
+    await setAutoStop(0)
+  }
+})
+
+test('手機一時連不上電腦，也不會把自己當成電腦來開獎', { timeout: 20000 }, async () => {
+  await device('stage')
+  const phone = await device('remote', '192.168.1.87')
   phone.offline = true
-  await drawOnce(stage) // 6 人裡抽走 5 人
+  assert.equal(await phone.app.fetchHealth(), null)
+  phone.live.startDraw()
+  assert.equal(phone.live.snapshot.ownerId, '')
+  phone.live.stopDraw()
+  assert.equal(phone.live.snapshot.phase, 'rolling', '手機不開獎')
+  assert.equal(phone.data.records.length, 0)
+})
+
+test('有人用配對碼偽造即時訊息：改不了進行中的這一輪，也不能讓大螢幕顯示假得主', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await knowsStage(admin)
+  await drawOnce(stage)
   await until(() => readFile('records').length === 5, '第一輪寫入')
-  await drawOnce(phone) // 手機離線，用舊名單自己抽了一輪，大螢幕沒看到
-  assert.equal(phone.live.snapshot.phase, 'done')
-  stage.live.startDraw() // 大螢幕接著抽最後一人
-  assert.equal(stage.live.snapshot.phase, 'rolling')
-  phone.offline = false
-  await until(() => phone.live.snapshot.phase === 'idle', '手機那一輪被退回', 8000)
+  const firstRound = stage.live.snapshot.roundId
+  const official = () => readFile('records').map((r) => r.person.id).join()
+  const forge = (msg) => fetch(`${base}/api/live`, {
+    method: 'POST', headers: { 'x-test-ip': '192.168.1.99', 'x-remote-token': getRemoteState().token },
+    body: JSON.stringify({ from: 'intruder', ...msg }),
+  })
+  const snapshot = (extra) => ({
+    phase: 'rolling', ownerId: '', prizeId: 'p', batch: 5, winners: [], roundId: '', roundIndex: 0,
+    clock: Date.now() + 1e7, by: 'zz', ...extra,
+  })
+  const shown = (d) => d.live.snapshot.winners.map((w) => w.id).join()
+
+  // 假的得主畫面：沒有這一輪的記錄就不採用；冒用已存在的輪次，也只會顯示記錄裡真正的得主
+  await forge({ t: 'phase', intent: 'reset', snapshot: snapshot({ phase: 'done', roundId: 'no-such-round', winners: [{ id: 'evil', name: '假得主', dept: '' }] }) })
+  await forge({ t: 'phase', intent: 'reset', snapshot: snapshot({ phase: 'done', roundId: firstRound, winners: [{ id: 'evil', name: '假得主', dept: '' }] }) })
   await wait(300)
-  assert.equal(stage.live.snapshot.phase, 'rolling', '大螢幕這一輪不可被取消')
+  for (const d of [stage, admin]) assert.equal(shown(d), official(), '只顯示記錄裡的得主')
+
+  // 輪次代號不是字串、或沿用已開出的輪次：不開始
+  await forge({ t: 'phase', intent: 'commit', snapshot: snapshot({ drawId: { a: 1 } }) })
+  await forge({ t: 'phase', intent: 'commit', snapshot: snapshot({ drawId: firstRound }) })
+  await forge({ t: 'stopRequest', seq: 1 })
+  await wait(1800)
+  assert.equal(readFile('records').length, 5, '不會多抽')
+  assert.notEqual(stage.live.snapshot.phase, 'rolling')
+
+  // 電腦正在滾動時，改不了這一輪要抽的獎項與輪次代號，冒充電腦離線也沒用
+  stage.live.startDraw()
+  const { drawId, prizeId } = stage.live.snapshot
+  await until(() => admin.live.snapshot.phase === 'rolling', '控制台跟著滾動')
+  await forge({ t: 'phase', intent: 'commit', snapshot: snapshot({ drawId: firstRound, prizeId: 'other', ownerId: stage.app.CLIENT_ID }) })
+  await forge({ t: 'phase', intent: 'reset', snapshot: snapshot({ drawId: 'forged-draw', batch: 1 }) })
+  await forge({ t: 'bye', from: stage.app.CLIENT_ID, role: 'stage' })
+  await wait(300)
+  for (const d of [stage, admin]) assert.deepEqual([d.live.snapshot.drawId, d.live.snapshot.prizeId, d.live.snapshot.batch], [drawId, prizeId, 5])
   stage.live.stopDraw()
-  await until(() => readFile('records').length === 6, '大螢幕這一輪照常寫入')
-  assert.ok(winnersUnique())
+  await until(() => readFile('records').length === 10, '這一輪照常開獎')
+  await wait(1500)
+  assert.equal(readFile('records').length, 10)
+  assert.equal(rounds(), 2)
+  assert.equal(stage.live.snapshot.roundId, drawId)
+})
+
+test('電腦上同時開著大螢幕和控制台：手機開的一輪只由大螢幕抽一次', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  const phone = await device('remote', '192.168.1.81')
+  await knowsStage(admin)
+  phone.live.startDraw()
+  await until(() => [stage, admin].every((d) => d.live.snapshot.phase === 'rolling'), '電腦上的視窗跟著滾動')
+  phone.live.stopDraw()
+  await until(() => readFile('records').length === 5, '得主寫入')
+  assert.equal(stage.live.snapshot.ownerId, stage.app.CLIENT_ID, '由大螢幕開出')
+  await wait(1500) // 過了接手的等待時間，控制台不可再抽一次
+  assert.equal(readFile('records').length, 5)
+  assert.equal(rounds(), 1)
+  await until(() => [stage, admin, phone].every(sameWinners), '三台顯示同一份得主')
+})
+
+test('大螢幕沒有回應時：由電腦上的控制台接手，抽出手機開的這一輪', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  const phone = await device('remote', '192.168.1.82')
+  await knowsStage(admin)
+  phone.live.startDraw()
+  await until(() => [stage, admin].every((d) => d.live.snapshot.phase === 'rolling'), '電腦上的視窗跟著滾動')
+  stage.asleep = true
+  phone.live.stopDraw()
+  await until(() => readFile('records').length === 5, '控制台接手開獎')
+  await until(() => phone.live.snapshot.phase === 'done' && sameWinners(phone), '手機看到結果')
+  const official = readFile('records').map((r) => r.id).join()
+  stage.wake() // 大螢幕這時才處理停止的要求
+  await until(() => sameWinners(stage) && stage.live.snapshot.phase === 'done', '大螢幕改顯示正式的得主')
+  await wait(500)
+  assert.equal(readFile('records').map((r) => r.id).join(), official, '得主不可增加或改變')
+})
+
+test('設定了自動停止：手機按開始後時間到，由電腦抽出', { timeout: 20000 }, async () => {
+  const setAutoStop = (autoStopSeconds) => fetch(`${base}/api/state`, {
+    method: 'PATCH', body: JSON.stringify({ settings: { draw: { ...readFile('settings').draw, autoStopSeconds } } }),
+  })
+  await setAutoStop(1)
+  try {
+    await device('stage')
+    const phone = await device('remote', '192.168.1.83')
+    phone.live.startDraw()
+    assert.equal(phone.live.snapshot.phase, 'rolling')
+    await until(() => readFile('records').length === 5, '時間到自動開獎', 5000)
+    await until(() => phone.live.snapshot.phase === 'done', '手機看到結果')
+  } finally {
+    await setAutoStop(0)
+  }
 })
 
 test('手機漏接「回到待機」後帶著上一輪的畫面回來，不會把大螢幕拉回去', { timeout: 20000 }, async () => {

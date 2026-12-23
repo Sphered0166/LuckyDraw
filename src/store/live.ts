@@ -3,6 +3,7 @@ import type { Phase, SfxKey, Winner } from './types'
 import { CLIENT_ID, useStore, drawPool, prizeLimit } from './useStore'
 import { playSfx } from '../lib/audio'
 import { toastError } from '../components/Toast'
+import { isHostClient } from '../lib/api'
 import { uid } from '../lib/random'
 import { eligiblePeople } from '../lib/zones'
 import { nextGifts, winnerOf } from '../lib/gifts'
@@ -37,14 +38,22 @@ export type LiveMsg =
   | { t: 'hello'; from: string; role: Role }
   | { t: 'bye'; from: string; role: Role }
   | { t: 'syncRequest'; from: string }
-  /** round 有值時，這次重設只針對還停在那一輪的裝置（見 handleRoundRejected） */
-  | { t: 'phase'; from: string; intent: PhaseIntent; snapshot: LiveSnapshot; round?: string }
-  | { t: 'stopRequest'; from: string; seq: number }
+  | { t: 'phase'; from: string; intent: PhaseIntent; snapshot: LiveSnapshot }
+  /** drawId：要停的是哪一次滾動，晚到的要求不會停到下一輪 */
+  | { t: 'stopRequest'; from: string; seq: number; drawId?: string }
   | { t: 'cmd'; from: string; seq: number; cmd: CmdKind }
   | { t: 'dataInvalidate'; from: string; rev?: number }
 
+/**
+ * 每則訊息附帶的寄件資訊。
+ * `_host` 代表寄件的視窗開在執行本程式的電腦上：只有這些視窗可以開獎。
+ * 它由伺服器（或同瀏覽器的傳輸層）標記，寄件者自己填的不算，見 liveTransport 與 server/api.js。
+ */
+type LiveMeta = { _host?: boolean; role?: Role }
+
 export type LiveSnapshot = {
   phase: Phase
+  /** 負責開獎的視窗；由手機等遙控裝置發起時留空，改由電腦上的視窗接手 */
   ownerId: string
   prizeId: string
   batch: number
@@ -68,6 +77,17 @@ export type Peer = { id: string; role: Role; lastSeen: number }
 
 const CHANNEL = 'lucky-night-live'
 const PEER_TTL = 9000
+/** 請負責的視窗開獎後等多久沒有結果，就由電腦上的其他視窗接手 */
+const TAKEOVER_WAIT = 1200
+/** 有好幾個視窗可以接手時，順位每往後一位多等這麼久，免得同時開出好幾組 */
+const TAKEOVER_STEP = 600
+/** 遙控裝置自己不能開獎：等這麼久電腦都沒有回應，就再問一次並提醒操作的人 */
+const HOST_WAIT = 4000
+const MAX_ID_LENGTH = 100
+/** 時鐘從目前時間（毫秒）起算，遠超過這個範圍的是壞訊息；照收的話之後 +1 會失去精度 */
+const MAX_CLOCK = 1e14
+/** 電腦上有好幾個視窗時由誰開獎：大螢幕優先，其次控制台 */
+const HOST_RANK: Record<Role, number> = { stage: 0, admin: 1, remote: 2 }
 /** 發現對方手上的狀態比較舊時，最快多久補報一次自己的狀態 */
 const CORRECTION_GAP = 1000
 const PHASES: readonly string[] = ['idle', 'rolling', 'done'] satisfies Phase[]
@@ -79,10 +99,17 @@ const isSnapshot = (value: unknown): value is LiveSnapshot => {
   return (
     PHASES.includes(s.phase as string) &&
     Array.isArray(s.winners) &&
-    Number.isFinite(s.clock) &&
+    typeof s.prizeId === 'string' &&
+    Number.isFinite(s.batch) &&
+    Number.isSafeInteger(s.clock) &&
+    (s.clock as number) >= 0 &&
+    (s.clock as number) < MAX_CLOCK &&
     typeof s.by === 'string' &&
     typeof s.ownerId === 'string' &&
-    typeof s.roundId === 'string'
+    typeof s.roundId === 'string' &&
+    s.roundId.length <= MAX_ID_LENGTH &&
+    // drawId 之後會成為中獎記錄的輪次代號，同一輪只認一份結果就靠它
+    (s.drawId === undefined || (typeof s.drawId === 'string' && s.drawId.length > 0 && s.drawId.length <= MAX_ID_LENGTH))
   )
 }
 
@@ -141,6 +168,10 @@ export const useLive = create<LiveStore>((set, get) => {
   let clock = Date.now()
   let lastCorrection = 0
   const peerMap = new Map<string, Peer>()
+  /** 電腦上的其他視窗（可以開獎的）；從收到的每則訊息得知，不必等對方的心跳 */
+  const hosts = new Map<string, { role?: Role; lastSeen: number }>()
+
+  const send = (msg: LiveMsg) => transport?.post({ ...msg, role: get().role })
 
   const nextSeq = () => ++seq
 
@@ -159,11 +190,11 @@ export const useLive = create<LiveStore>((set, get) => {
   }
 
   /** 廣播一份新的即時狀態。本地時鐘 +1，所以新狀態一定比收到的舊狀態「新」。 */
-  const publish = (patch: Partial<LiveSnapshot>, intent: PhaseIntent = 'commit', round?: string) => {
+  const publish = (patch: Partial<LiveSnapshot>, intent: PhaseIntent = 'commit') => {
     clock += 1
     const snapshot = { ...get().snapshot, ...patch, clock, by: CLIENT_ID }
     set({ snapshot })
-    transport?.post({ t: 'phase', from: CLIENT_ID, intent, snapshot, ...(round ? { round } : {}) })
+    send({ t: 'phase', from: CLIENT_ID, intent, snapshot })
   }
 
   /**
@@ -174,7 +205,7 @@ export const useLive = create<LiveStore>((set, get) => {
    * 正是它讓空閒視窗得以打斷進行中的抽獎。
    */
   const replySnapshot = () => {
-    transport?.post({ t: 'phase', from: CLIENT_ID, intent: 'reply', snapshot: get().snapshot })
+    send({ t: 'phase', from: CLIENT_ID, intent: 'reply', snapshot: get().snapshot })
   }
 
   /**
@@ -204,19 +235,77 @@ export const useLive = create<LiveStore>((set, get) => {
     if (winners.length) publish({ winners })
   }
 
+  /** 電腦上的其他視窗裡，有幾個排在這台前面（大螢幕優先；同一種視窗取代號較小的） */
+  const hostsAhead = (exceptId = '') => {
+    const role = get().role
+    const mine = role ? HOST_RANK[role] : HOST_RANK.remote
+    return [...hosts].filter(([id, host]) => {
+      if (id === exceptId) return false
+      const theirs = host.role ? HOST_RANK[host.role] : HOST_RANK.remote
+      return theirs < mine || (theirs === mine && id < CLIENT_ID)
+    }).length
+  }
+
   /**
-   * 這一輪的得主沒有通過電腦端的檢查（手機用了過期的名單或名額），記錄沒有寫入：
-   * 畫面不能停在一批不算數的得主上，回到待機重抽。
+   * 這一輪該由這台開獎嗎：自己發起的；或發起的是遙控裝置（它不能開獎）而這台是電腦上排第一的視窗。
+   * 只有電腦上的視窗會開獎——伺服器也不收其他裝置寫入的中獎記錄。
    */
-  const handleRoundRejected = (event: Event) => {
-    const rounds = (event as CustomEvent<string[]>).detail ?? []
-    if (!rounds.length) return
-    toastError('名單或名額剛有變動，這一輪沒有採用，請再抽一次')
-    const snap = get().snapshot
-    if (snap.phase !== 'done' || !rounds.includes(snap.roundId)) return
-    // 只叫還停在這一輪的裝置回到待機。這台可能離線了一陣子才得知被退回，
-    // 大螢幕說不定已經在抽下一輪，不能連那一輪一起取消。
-    publish({ phase: 'idle', winners: [], ownerId: '', roundId: '', roundIndex: 0 }, 'reset', snap.roundId)
+  const shouldFinish = (snap: LiveSnapshot) => {
+    if (!isHostClient()) return false
+    if (snap.ownerId === CLIENT_ID) return true
+    return !hosts.has(snap.ownerId) && hostsAhead() === 0
+  }
+
+  /**
+   * 已經請負責的視窗開獎，等結果。
+   * 電腦上的視窗等不到就依順位接手；遙控裝置不能開獎，也無從得知電腦是不是已經開了，
+   * 所以它不替這一輪下結論（不取消、不改畫面），只再問一次並提醒操作的人。
+   */
+  const awaitResult = (drawId: string | undefined) => {
+    clearFallback()
+    const wait = isHostClient() ? TAKEOVER_WAIT + hostsAhead(get().snapshot.ownerId) * TAKEOVER_STEP : HOST_WAIT
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null
+      const snap = get().snapshot
+      if (snap.phase !== 'rolling' || snap.drawId !== drawId) return
+      if (isHostClient()) {
+        finishDraw()
+        return
+      }
+      send({ t: 'stopRequest', from: CLIENT_ID, seq: nextSeq(), drawId })
+      send({ t: 'syncRequest', from: CLIENT_ID })
+      toastError('電腦還沒有回應。請確認電腦上的大螢幕或抽獎控制台開著，再按一次停止')
+    }, wait)
+  }
+
+  /** 設定了「自動停止」時開始計時；時間到由負責的視窗開獎 */
+  const armAutoStop = (drawId: string | undefined) => {
+    clearAutoStop()
+    const seconds = useStore.getState().draw.autoStopSeconds
+    if (!(seconds > 0)) return
+    autoStopTimer = setTimeout(() => {
+      autoStopTimer = null
+      const snap = get().snapshot
+      if (snap.phase === 'rolling' && snap.drawId === drawId) get().stopDraw()
+    }, Math.max(1, seconds) * 1000)
+  }
+
+  /**
+   * 電腦上的視窗收到遙控裝置報來的狀態時，不照單全收（對方可能只是拿到配對碼的人）：
+   *   - 待機：可以（等於按了重設）；
+   *   - 滾動：只能用來開始新的一輪——不能改寫這台正在滾動的那一輪，也不能沿用已經開出的輪次代號；
+   *   - 揭曉：得主只認這台記錄裡那一輪真正的得主，記錄裡沒有就不採用。
+   * 回傳可以採用的快照，或 null。
+   */
+  const vetRemoteSnapshot = (incoming: LiveSnapshot, mine: LiveSnapshot): LiveSnapshot | null => {
+    if (incoming.phase === 'idle') return incoming
+    const { records } = useStore.getState()
+    if (incoming.phase === 'rolling') {
+      const reused = records.some((r) => r.round === incoming.drawId)
+      return mine.phase === 'rolling' || !incoming.drawId || reused ? null : incoming
+    }
+    const winners = records.filter((r) => r.round === incoming.roundId).map(winnerOf)
+    return winners.length ? { ...incoming, winners } : null
   }
 
   /** 這份遠端快照有沒有資格覆蓋本地狀態 */
@@ -250,6 +339,9 @@ export const useLive = create<LiveStore>((set, get) => {
       }
     })
     if (dirty) set({ peers: [...peerMap.values()] })
+    hosts.forEach((host, id) => {
+      if (now - host.lastSeen > PEER_TTL) hosts.delete(id)
+    })
   }
 
   const touchPeer = (id: string, role: Role) => {
@@ -262,7 +354,7 @@ export const useLive = create<LiveStore>((set, get) => {
     clearFallback()
     clearAutoStop()
     const snap = get().snapshot
-    if (snap.phase !== 'rolling') return
+    if (snap.phase !== 'rolling' || !isHostClient()) return
 
     const data = useStore.getState()
     // 只抽開始滾動時選定的那個獎項。找不到（滾動中被刪除，或這台的獎項清單較舊）就取消這一輪；
@@ -276,7 +368,9 @@ export const useLive = create<LiveStore>((set, get) => {
 
     const remaining = Math.max(0, prizeLimit(prize) - data.records.filter((r) => r.prizeId === prize.id).length)
     const pool = drawPool(data, prize)
-    const n = Math.max(0, Math.min(snap.batch, remaining, pool.length))
+    // 人數可能是遙控裝置報來的：不超過這台電腦上設定的每輪上限
+    const batchMax = Math.max(1, Math.floor(data.draw.batchMax) || 1)
+    const n = Math.max(0, Math.min(Math.floor(snap.batch), batchMax, remaining, pool.length))
     if (n <= 0) {
       publish({ phase: 'idle', winners: [] })
       return
@@ -294,6 +388,13 @@ export const useLive = create<LiveStore>((set, get) => {
     })
     const roundId = snap.drawId || uid()
     const time = new Date().toISOString()
+    // 這一輪已經有結果了（別的視窗先開出、而這台沒收到通知）：顯示那份結果，不再抽一次
+    const drawn = data.records.filter((r) => r.round === roundId)
+    if (drawn.length) {
+      const roundIndex = new Set(data.records.map((r) => r.round)).size
+      publish({ phase: 'done', winners: drawn.map(winnerOf), roundId, roundIndex, ownerId: CLIENT_ID })
+      return
+    }
 
     // 一般獎項每筆都是 prize.gift；多種獎品則每位得主各對應一份
     const gifts = nextGifts(prize, data.records, people.length)
@@ -337,9 +438,12 @@ export const useLive = create<LiveStore>((set, get) => {
     }
   }
 
-  const handleMessage = (msg: LiveMsg) => {
+  const handleMessage = (msg: LiveMsg & LiveMeta) => {
     if (!msg || typeof msg !== 'object') return
     if ('from' in msg && msg.from === CLIENT_ID) return
+    if (msg._host === true && typeof msg.from === 'string') {
+      hosts.set(msg.from, { role: msg.role ?? hosts.get(msg.from)?.role, lastSeen: Date.now() })
+    }
 
     switch (msg.t) {
       case 'hello': {
@@ -352,6 +456,7 @@ export const useLive = create<LiveStore>((set, get) => {
       }
 
       case 'bye':
+        if (msg._host === true) hosts.delete(msg.from)
         peerMap.delete(msg.from)
         set({ peers: [...peerMap.values()] })
         break
@@ -365,32 +470,41 @@ export const useLive = create<LiveStore>((set, get) => {
         const prev = get().snapshot
         // 對齊邏輯時鐘：不論採不採用，本地此後發出的狀態都要比看過的任何一份新
         clock = Math.max(clock, msg.snapshot.clock)
-        // 針對某一輪的重設：這台不是停在那一輪就不關它的事
-        if (msg.intent === 'reset' && msg.round && prev.roundId !== msg.round) return
-        if (!accepts(msg.snapshot, msg.intent)) {
-          if (msg.intent === 'reply' && isNewer(prev, msg.snapshot)) correctPeer()
+        const incoming = isHostClient() && msg._host !== true ? vetRemoteSnapshot(msg.snapshot, prev) : msg.snapshot
+        if (!incoming) return
+        if (!accepts(incoming, msg.intent)) {
+          if (msg.intent === 'reply' && isNewer(prev, incoming)) correctPeer()
           return
         }
-        set({ snapshot: msg.snapshot })
+        set({ snapshot: incoming })
         if (
           get().role === 'stage' &&
           msg.intent === 'commit' &&
-          msg.snapshot.phase === 'done' &&
-          msg.snapshot.roundId &&
-          msg.snapshot.roundId !== prev.roundId
+          incoming.phase === 'done' &&
+          incoming.roundId &&
+          incoming.roundId !== prev.roundId
         ) {
           const { audio, draw } = useStore.getState()
           if (draw.soundOnDraw && audio.sfxEnabled) playSfx(audio.winSfx, audio.sfxVolume)
         }
-        if (msg.snapshot.phase !== 'rolling') clearFallback()
-        if (msg.snapshot.phase !== 'rolling') clearAutoStop()
+        if (incoming.phase !== 'rolling') {
+          clearFallback()
+          clearAutoStop()
+        } else if (incoming.drawId !== prev.drawId && shouldFinish(incoming)) {
+          // 遙控裝置發起的一輪：它可能鎖屏或斷線，自動停止由負責開獎的這台計時
+          armAutoStop(incoming.drawId)
+        }
         break
       }
 
-      case 'stopRequest':
-        // 只有 owner 有權收尾
-        if (get().snapshot.ownerId === CLIENT_ID && get().snapshot.phase === 'rolling') finishDraw()
+      case 'stopRequest': {
+        const snap = get().snapshot
+        if (snap.phase !== 'rolling' || !isHostClient() || msg.drawId !== snap.drawId) break
+        if (shouldFinish(snap)) finishDraw()
+        // 按停止的是遙控裝置，它等不到結果也沒辦法自己接手：負責的視窗沒回應時由這台代勞
+        else if (msg._host !== true) awaitResult(snap.drawId)
         break
+      }
 
       case 'cmd':
         set({ lastCmd: msg.cmd })
@@ -417,23 +531,21 @@ export const useLive = create<LiveStore>((set, get) => {
       set({ role })
 
       liveUnsub = transport.onMessage(handleMessage)
-      transport.post({ t: 'hello', from: CLIENT_ID, role })
-      transport.post({ t: 'syncRequest', from: CLIENT_ID })
+      send({ t: 'hello', from: CLIENT_ID, role })
+      send({ t: 'syncRequest', from: CLIENT_ID })
 
-      heartbeat = setInterval(() => transport?.post({ t: 'hello', from: CLIENT_ID, role }), 3000)
+      heartbeat = setInterval(() => send({ t: 'hello', from: CLIENT_ID, role }), 3000)
       peerSweep = setInterval(flushPeers, 3000)
 
-      const onUnload = () => transport?.post({ t: 'bye', from: CLIENT_ID, role })
+      const onUnload = () => send({ t: 'bye', from: CLIENT_ID, role })
       window.addEventListener('beforeunload', onUnload)
       window.addEventListener('lucky-night:round-conflict', handleRoundConflict)
-      window.addEventListener('lucky-night:round-rejected', handleRoundRejected)
       set({ ready: true })
 
       return () => {
         onUnload()
         window.removeEventListener('beforeunload', onUnload)
         window.removeEventListener('lucky-night:round-conflict', handleRoundConflict)
-        window.removeEventListener('lucky-night:round-rejected', handleRoundRejected)
         if (heartbeat) clearInterval(heartbeat)
         if (peerSweep) clearInterval(peerSweep)
         clearFallback()
@@ -445,6 +557,7 @@ export const useLive = create<LiveStore>((set, get) => {
         transport?.close()
         transport = null
         peerMap.clear()
+        hosts.clear()
         set({ ready: false, peers: [], role: null, snapshot: emptySnapshot() })
       }
     },
@@ -461,31 +574,25 @@ export const useLive = create<LiveStore>((set, get) => {
       const n = Math.min(data.batch, remaining, drawPool(data, prize).length)
       if (n <= 0) return
 
-      // 由發起方作為 owner 執行開獎，避免多端重複落庫
-      publish({ phase: 'rolling', ownerId: CLIENT_ID, prizeId: prize.id, batch: n, winners: [], roundIndex: 0, drawId: uid() })
+      // 由發起方作為 owner 執行開獎，避免多端重複落庫。
+      // 遙控裝置不能開獎：owner 留空，由電腦上的視窗接手（見 shouldFinish）
+      const drawId = uid()
+      publish({ phase: 'rolling', ownerId: isHostClient() ? CLIENT_ID : '', prizeId: prize.id, batch: n, winners: [], roundIndex: 0, drawId })
+      // 自動停止由會開獎的那台計時；遙控裝置發起時，電腦上的視窗收到後自己計時
       clearAutoStop()
-      if (data.draw.autoStopSeconds > 0) {
-        autoStopTimer = setTimeout(() => {
-          autoStopTimer = null
-          if (get().snapshot.phase === 'rolling' && get().snapshot.ownerId === CLIENT_ID) finishDraw()
-        }, Math.max(1, data.draw.autoStopSeconds) * 1000)
-      }
+      if (isHostClient()) armAutoStop(drawId)
     },
 
     stopDraw: () => {
       const snap = get().snapshot
       if (snap.phase !== 'rolling') return
-      if (snap.ownerId === CLIENT_ID) {
+      if (shouldFinish(snap)) {
         finishDraw()
         return
       }
-      // 不是自己發起的滾動：請 owner 收尾，超時則自己接管
-      transport?.post({ t: 'stopRequest', from: CLIENT_ID, seq: nextSeq() })
-      clearFallback()
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = null
-        if (get().snapshot.phase === 'rolling') finishDraw()
-      }, 1200)
+      // 不該由這台開獎：請負責的視窗收尾
+      send({ t: 'stopRequest', from: CLIENT_ID, seq: nextSeq(), drawId: snap.drawId })
+      awaitResult(snap.drawId)
     },
 
     resetLive: () => {
@@ -496,7 +603,7 @@ export const useLive = create<LiveStore>((set, get) => {
 
     sendCmd: (cmd) => {
       set({ lastCmd: cmd })
-      transport?.post({ t: 'cmd', from: CLIENT_ID, seq: nextSeq(), cmd })
+      send({ t: 'cmd', from: CLIENT_ID, seq: nextSeq(), cmd })
       if (get().role === 'stage') applyRemoteCmd(cmd)
     },
 

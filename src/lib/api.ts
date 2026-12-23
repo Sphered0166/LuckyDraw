@@ -70,6 +70,8 @@ export type HealthInfo = {
 
 /** null = 還沒探測過 */
 let apiReady: boolean | null = null
+/** 這個視窗是不是開在執行本程式的電腦上（沒有後端的純瀏覽器模式也算） */
+let hostClient = true
 
 export async function fetchHealth(): Promise<HealthInfo | null> {
   try {
@@ -77,11 +79,21 @@ export async function fetchHealth(): Promise<HealthInfo | null> {
     if (!res.ok) return null
     const data = (await res.json()) as HealthInfo
     apiReady = data?.storage === 'json'
+    // 只在伺服器明確回答時更新：手機一時連不上，不能因此把自己當成電腦
+    if (apiReady) hostClient = data.isLocal !== false
     return data
   } catch {
     apiReady = false
     return null
   }
+}
+
+/**
+ * 只有執行本程式的電腦上的視窗可以開獎並寫入中獎記錄；
+ * 手機等區域網路上的裝置只送出「開始／停止」（伺服器也不收它們寫的記錄）。
+ */
+export function isHostClient(): boolean {
+  return hostClient
 }
 
 export async function detectApi(force = false): Promise<boolean> {

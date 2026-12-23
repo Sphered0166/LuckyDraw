@@ -118,12 +118,6 @@ function save(session, data, saved = load().saved) {
 
 export const relayView = () => view(load())
 
-/** 各場次目前回合的記錄代號；這些輪次只能由接力抽獎自己寫入 */
-export function relayTurns() {
-  const { session, saved } = load()
-  return [...saved, ...(session ? [session] : [])].map((s) => s.turn).filter(Boolean)
-}
-
 /** 切換場次前的提醒用：暫停期間獎品或人可能已在別處抽掉，每一場都重新計算 */
 export function relayViewFresh() {
   const { version, session, saved } = load()

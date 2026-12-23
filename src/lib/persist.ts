@@ -334,7 +334,6 @@ export function startPersistence(): () => void {
           setTimeout(() => {
             void reloadFromSource().then(() => {
               if (conflicts.length) window.dispatchEvent(new CustomEvent('lucky-night:round-conflict', { detail: conflicts }))
-              if (rejected.length) window.dispatchEvent(new CustomEvent('lucky-night:round-rejected', { detail: rejected }))
             })
           }, 0)
         }

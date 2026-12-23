@@ -1,4 +1,4 @@
-import { eventsUrl, isApiReady, postLiveMessage } from '../lib/api'
+import { eventsUrl, isApiReady, isHostClient, postLiveMessage } from '../lib/api'
 
 /**
  * 即時會話傳輸層：同機 BroadcastChannel（或 storage 退路）+ 跨裝置伺服器端 SSE/POST 混合通道，
@@ -81,12 +81,15 @@ export function createLiveTransport<T>(channelName: string, clientId: string): L
 
   const dispatch = (raw: unknown) => {
     if (!raw || typeof raw !== 'object') return
-    const msg = raw as T & { _mid?: string }
-    if (msg._mid && !remember(msg._mid)) return
+    const msg = raw as T & { _mid?: string; _host?: boolean }
+    // 去重要連同「是不是電腦上的視窗發的」一起看：否則別的裝置搶先送一則同編號的訊息，就能讓真的那則被丟掉
+    if (msg._mid && !remember(`${msg._host === true ? 'host' : 'remote'}|${msg._mid}`)) return
     listeners.forEach((cb) => cb(msg))
   }
 
-  const unsubLocal = local.onMessage(dispatch)
+  // _host：這則訊息是不是執行本程式的電腦上的視窗發的。
+  // 經伺服器轉來的由伺服器標記；同一個瀏覽器的分頁直接互傳，和自己同一台
+  const unsubLocal = local.onMessage((raw) => dispatch(raw && typeof raw === 'object' ? { ...raw, _host: isHostClient() } : raw))
 
   if (isApiReady() && typeof EventSource !== 'undefined') {
     source = new EventSource(eventsUrl())

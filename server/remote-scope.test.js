@@ -148,79 +148,23 @@ test('還沒有裝置存過流程時，手機切到獎項環節不會被切換�
   assert.equal(readFile('settings').flow.activeStepId, 'prize-small')
 })
 
-test('手機開獎：合規的得主會寫入，內容以電腦上的名單與獎項為準', async () => {
+test('手機不能寫入中獎記錄：得主一律由電腦抽出', async () => {
+  // 內容完全合規也一樣：電腦無從確認這些人真的是隨機抽出來的
   const res = await phone('PATCH', '/api/state', {
-    appendRecords: [win('r1', 'E1', 'small', 'round-1', { relayId: 'fake', extra: 'x' }), win('r2', 'E2', 'small', 'round-1')],
+    appendRecords: [win('r1', 'E1', 'small', 'round-1'), win('r2', 'E2', 'small', 'round-1'), win('m1', 'E3', 'multi', 'round-2', { giftId: 'g2' })],
   })
   assert.equal(res.status, 200)
-  assert.deepEqual(res.json.rejectedRounds, [])
-  assert.equal(res.json.recordsTotal, 2)
-  const [first] = readFile('records')
-  assert.deepEqual(first, {
-    id: 'r1', person: { id: 'E1', name: '王小明', dept: '研發部' }, prizeId: 'small', prizeName: '三等獎', gift: '禮盒',
-    round: 'round-1', time: '2026-01-01T12:00:00.000Z',
-  })
-  // 回應遺失後重送同一批：不重複寫入，也不算被拒絕
-  const again = await phone('PATCH', '/api/state', { appendRecords: [win('r1', 'E1', 'small', 'round-1'), win('r2', 'E2', 'small', 'round-1')] })
-  assert.deepEqual(again.json.rejectedRounds, [])
-  assert.equal(again.json.recordsTotal, 2)
-})
-
-test('手機開獎：多種獎品只能對應還有剩的那一項', async () => {
-  const ok = await phone('PATCH', '/api/state', { appendRecords: [win('m1', 'E1', 'multi', 'round-m1', { giftId: 'g2' })] })
-  assert.deepEqual(ok.json.rejectedRounds, [])
-  assert.equal(readFile('records')[0].gift, '禮券')
-  const gone = await phone('PATCH', '/api/state', { appendRecords: [win('m2', 'E2', 'multi', 'round-m2', { giftId: 'g2' })] })
-  assert.deepEqual(gone.json.rejectedRounds, ['round-m2'])
-  assert.equal(readFile('records').length, 1)
-})
-
-test('手機寫不進不合規則的得主，同一輪整批不採用', async () => {
-  await pc('PATCH', '/api/state', { appendRecords: [win('r0', 'E1', 'small', 'round-0')] })
-  const forged = {
-    名單外的人: [win('f1', 'GHOST', 'big', 'bad-1')],
-    不存在的獎項: [win('f2', 'E2', 'nope', 'bad-2')],
-    已經中過獎的人: [win('f3', 'E1', 'big', 'bad-3')],
-    不在該獎項分區的人: [win('f4', 'E2', 'boss', 'bad-4')],
-    超過獎項名額: [win('f5', 'E2', 'big', 'bad-5'), win('f6', 'E3', 'big', 'bad-5')],
-    同一人一輪中兩次: [win('f7', 'E2', 'small', 'bad-6'), win('f8', 'E2', 'big', 'bad-6')],
-    一輪裡夾一筆不合規: [win('f9', 'E2', 'small', 'bad-7'), win('f10', 'GHOST', 'big', 'bad-7')],
-    缺少必要欄位: [{ id: 'f11', round: 'bad-8' }],
-  }
-  for (const [name, appendRecords] of Object.entries(forged)) {
-    const res = await phone('PATCH', '/api/state', { appendRecords })
-    assert.equal(res.status, 200, name)
-    assert.deepEqual(res.json.rejectedRounds, [appendRecords[0].round], name)
-    assert.equal(res.json.recordsTotal, 1, name)
-  }
-  assert.deepEqual(readFile('records').map((r) => r.id), ['r0'])
-  // 電腦本機照舊（例如匯入備份、彩排資料），不套用這些檢查
-  const local = await pc('PATCH', '/api/state', { appendRecords: [win('p1', 'GHOST', 'big', 'pc-1')] })
-  assert.equal(local.json.recordsTotal, 2)
-})
-
-test('手機開獎：一輪的人數不能超過設定的上限，也不能夾不同獎項', async () => {
-  await pc('PATCH', '/api/state', { settings: { draw: { ...readFile('settings').draw, batchMax: 1 } } })
-  const tooMany = await phone('PATCH', '/api/state', { appendRecords: [win('b1', 'E1', 'small', 'big-round'), win('b2', 'E2', 'small', 'big-round')] })
-  assert.deepEqual(tooMany.json.rejectedRounds, ['big-round'])
-
-  await pc('PATCH', '/api/state', { settings: { draw: { ...readFile('settings').draw, batchMax: 5 } } })
-  const mixed = await phone('PATCH', '/api/state', { appendRecords: [win('x1', 'E1', 'small', 'mixed'), win('x2', 'E2', 'big', 'mixed')] })
-  assert.deepEqual(mixed.json.rejectedRounds, ['mixed'])
+  assert.deepEqual(res.json.rejectedRounds, ['round-1', 'round-2'])
   assert.equal(readFile('records').length, 0)
-})
+  assert.equal((await phone('PATCH', '/api/state', { appendRecords: [{ id: 'f11', round: 'bad' }, null, 'x'] })).json.recordsTotal, 0)
 
-test('手機開獎：記錄代號不能重複，時間一律存成標準格式', async () => {
-  const res = await phone('PATCH', '/api/state', {
-    appendRecords: [
-      win('dup', 'E1', 'small', 'd1', { time: '1 Jan 2026 12:00:00 GMT (<b>備註</b>)' }),
-      win('dup', 'E2', 'small', 'd2'),
-    ],
-  })
-  assert.deepEqual(res.json.rejectedRounds, ['d2'])
-  const records = readFile('records')
-  assert.deepEqual(records.map((r) => r.round), ['d1'])
-  assert.match(records[0].time, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+  // 電腦本機照舊可以寫入（開獎、匯入備份、彩排資料）
+  const local = await pc('PATCH', '/api/state', { appendRecords: [win('r1', 'E1', 'small', 'round-1')] })
+  assert.equal(local.json.recordsTotal, 1)
+  // 手機手上已經有、電腦也有的記錄再送一次：不算被退回，也不會重複
+  const again = await phone('PATCH', '/api/state', { appendRecords: [win('r1', 'E1', 'small', 'round-1')] })
+  assert.deepEqual(again.json.rejectedRounds, [])
+  assert.equal(again.json.recordsTotal, 1)
 })
 
 test('手機一次送來大量記錄：整批不採用，伺服器不會卡住', async () => {
@@ -270,4 +214,36 @@ test('接力抽獎：手機拿不到回合代號，也不能搶先寫入那一�
   const [record] = readFile('records')
   assert.equal(record.person.id, onStage, '得主是台上那一位')
   await pc('POST', '/api/relay', { action: 'end' })
+})
+
+/** 以某台裝置的身分收即時訊息，回傳收到的內容 */
+function listenLive(headers) {
+  const received = []
+  const req = http.get({ host: '127.0.0.1', port, path: '/api/events', agent: false, headers }, (res) => {
+    let text = ''
+    res.setEncoding('utf8')
+    res.on('data', (chunk) => {
+      text += chunk
+      const blocks = text.split('\n\n')
+      text = blocks.pop()
+      for (const block of blocks) {
+        if (/^event: live$/m.test(block)) received.push(JSON.parse(/^data: (.*)$/m.exec(block)[1]))
+      }
+    })
+  })
+  req.on('error', () => {})
+  return { received, close: () => req.destroy() }
+}
+
+test('即時訊息由伺服器標明是否來自這台電腦，手機自己標的不算', async () => {
+  const listener = listenLive({})
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await phone('POST', '/api/live', { t: 'stopRequest', from: 'phone-1', seq: 1, _host: true })
+    await pc('POST', '/api/live', { t: 'stopRequest', from: 'pc-1', seq: 1 })
+    for (let i = 0; i < 50 && listener.received.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(listener.received.map((m) => [m.from, m._host]), [['phone-1', false], ['pc-1', true]])
+  } finally {
+    listener.close()
+  }
 })

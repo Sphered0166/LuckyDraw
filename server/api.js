@@ -29,7 +29,7 @@ import {
   setRemoteEnabled,
   verifyToken,
 } from './remote.js'
-import { RelayError, relayAction, relayTurns, relayView, relayViewFresh, resetRelay } from './relay.js'
+import { RelayError, relayAction, relayView, relayViewFresh, resetRelay } from './relay.js'
 import { scopeRemotePatch } from './remote-scope.js'
 import {
   handleUpdaterApi,
@@ -175,7 +175,8 @@ export async function handleApi(req, res) {
         sendJson(res, 400, { error: '無效的即時控制訊息' })
         return true
       }
-      broadcastRaw('live', msg)
+      // _host：這則訊息是不是這台電腦上的視窗發的。只有它們能開獎，所以由伺服器標記，不採用對方自己填的
+      broadcastRaw('live', { ...msg, _host: auth.local })
       sendJson(res, 200, { ok: true })
       return true
     }
@@ -198,7 +199,7 @@ export async function handleApi(req, res) {
         const raw = await readBody(req, auth.local ? JSON_LIMIT : REMOTE_JSON_LIMIT)
         const input = JSON.parse(raw.toString('utf8') || '{}')
         // 遙控裝置只能寫入遙控需要的部分（見 remote-scope.js）；電腦本機不受限制
-        const scoped = auth.local ? null : scopeRemotePatch(input, readAll(), relayTurns())
+        const scoped = auth.local ? null : scopeRemotePatch(input, readAll())
         const patch = scoped ? scoped.patch : input
         const recordsCleared = Array.isArray(patch.records) && patch.records.length === 0 && readAll().records.length > 0
         const result = writeSections(patch)
