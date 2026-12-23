@@ -848,6 +848,18 @@
 .flow-fields .flow-mode input { flex: none; width: 15px; height: 15px; accent-color: #e5bb70; }
 .flow-fields .flow-start-page { display: inline-flex; align-items: center; gap: 4px; color: #ddcbaa; font-size: 12px; white-space: nowrap; }
 .flow-fields .flow-start-page select { min-width: 58px; width: 58px; padding: 5px; border: 1px solid #e4bf7955; border-radius: 6px; color: #f9e7c5; background: #24192b; }
+.flow-fields.is-draw { flex-wrap: wrap; row-gap: 4px; }
+.flow-fields.is-draw input { flex: 1 1 130px; }
+/* 沒另外取名時直接顯示獎項名稱，看起來要像已填好 */
+.flow-fields.is-draw input::placeholder { color: var(--text); opacity: 1; }
+.flow-insert-bar label { white-space: nowrap; }
+.flow-fields.is-draw select { max-width: 210px; }
+.flow-fields .flow-draw-summary { flex: 1 0 100%; font-size: 12px; }
+.flow-prize-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+.flow-prize-bar small { color: var(--muted-dim); }
+.draw-step-editor { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 24px; }
+.draw-step-editor .gift-note { flex-basis: 100%; }
+.prize-place { align-self: center; font-size: 12px; color: var(--muted-dim); white-space: nowrap; }
 .flow-item-actions { display: flex; gap: 4px; }
 .flow-page-picker { display: inline-flex; align-items: center; gap: 6px; color: #e9d9bd; font-size: 13px; white-space: nowrap; }
 .flow-page-picker select { width: 70px; padding: 8px; border: 1px solid #e4bf7955; border-radius: 7px; color: #f9e7c5; background: #24192b; }

@@ -25,14 +25,6 @@
 }
 .relay-layout .pool-summary + .pool-summary { margin-top: 12px; padding-top: 12px; }
 
-/* 左欄：今晚流程 */
-.relay-schedule { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow: auto; scrollbar-width: none; }
-.relay-schedule li { display: flex; gap: 8px; padding: 9px 10px; border-left: 3px solid transparent; border-radius: 6px; font-size: 14px; color: var(--muted); }
-.relay-schedule span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.relay-schedule em { font-style: normal; font-size: 12px; color: var(--muted-dim); white-space: nowrap; }
-.relay-schedule .done span { color: var(--muted-dim); }
-.relay-schedule .active { border-color: var(--gold); background: #e7bb6f1f; color: var(--gold-soft); }
-
 /* 舞台下緣：接下來的人與剛抽出的得主 */
 .relay-strip {
   position: relative;

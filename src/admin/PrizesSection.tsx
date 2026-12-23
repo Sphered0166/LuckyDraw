@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { stepPrizeIds } from '../lib/flow'
 import { useStore } from '../store/useStore'
 import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { GiftItemsEditor } from './GiftItemsEditor'
 import { NumberInput, Section } from './ui'
-import { partitionMergedDeptGroups } from '../lib/draw'
 import { removeAsset, saveAsset } from '../lib/assets'
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { isMultiGift, usedGiftCounts } from '../lib/gifts'
@@ -265,11 +266,7 @@ export function PrizesSection() {
   const removePrize = useStore((s) => s.removePrize)
   const updateDraw = useStore((s) => s.updateDraw)
   const draw = useStore((s) => s.draw)
-  const people = useStore((s) => s.people)
-
-  /** 合併 <5 人小部門後的有效保底分組數 —— 決定「部門保底」要到多少人一輪才會生效 */
-  const deptPart = useMemo(() => partitionMergedDeptGroups(people), [people])
-  const deptCount = deptPart.groups.size
+  const flow = useStore((s) => s.flow)
 
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [askDelete, setAskDelete] = useState<string | null>(null)
@@ -320,6 +317,10 @@ export function PrizesSection() {
     toast('獎項已儲存')
   }
 
+  const placeOf = (id: string) => {
+    const at = flow.steps.flatMap((step, i) => (stepPrizeIds(step).includes(id) ? [i + 1] : []))
+    return at.length ? `流程第 ${at.join('、')} 步` : '未排入流程'
+  }
   const totalPrizes = drafts.reduce((sum, d) => sum + (Number.isFinite(d.total) ? d.total : 0), 0)
   /** 實際能抽出的總量 = 每個獎項 min(獎品數量, 最大抽出量) 之和 */
   const totalDrawable = drafts.reduce(
@@ -339,7 +340,7 @@ export function PrizesSection() {
               className="btn btn-outline btn-sm"
               onClick={() => {
                 addPrize()
-                toast('已新增獎項，記得儲存')
+                toast('已新增獎項並排進流程，記得改名稱與數量後儲存')
               }}
             >
               ＋ 新增獎項
@@ -350,11 +351,10 @@ export function PrizesSection() {
           </>
         }
       >
-        <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', marginBottom: 16 }}>
-          「獎品數量」是實際準備了多少份；「最大抽出量」是今晚最多抽多少個，
-          <strong style={{ color: 'var(--muted)' }}>新增獎項時預設與獎品數量一致</strong>。
-          想在同一輪抽出多種不同獎品，點該獎項的<strong style={{ color: 'var(--muted)' }}>「多種獎品」</strong>逐項設定。
-          特等獎預設開啟<strong style={{ color: '#ff9c8a' }}>盛典中國紅</strong>影片特效，一等獎預設開啟<strong style={{ color: 'var(--gold)' }}>璀璨金色</strong>影片特效；點選任意獎項的「影片特效」均可按需開關或上傳自己的 MP4 / WebM 影片。
+        <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', marginBottom: 16, lineHeight: 1.8 }}>
+          這裡只設定獎品本身。每個獎項會自動排進<Link to="/admin/flow" style={{ color: 'var(--gold)' }}>「流程編排」</Link>，
+          抽獎順序、抽法、每輪人數，以及要不要先顯示在大螢幕，都在那裡設定。
+          「最大抽出量」是今晚最多抽幾份，預設與獎品數量一致。
         </p>
 
         {drafts.map((p, i) => {
@@ -429,6 +429,7 @@ export function PrizesSection() {
                 </span>
 
                 <div className="prize-row-ops">
+                  <small className="prize-place">{placeOf(p.id)}</small>
                   <button
                     type="button"
                     className={`btn btn-sm ${openGiftsId === p.id ? 'btn-primary' : isMultiGift(p) ? 'btn-outline' : 'btn-ghost'}`}
@@ -477,37 +478,6 @@ export function PrizesSection() {
         })}
 
         {drafts.length === 0 && <p className="empty">還沒有獎項，點右上角新增一個。</p>}
-      </Section>
-
-      <Section title="每輪抽取人數" sub="ROUND LIMIT">
-        <label className="field" style={{ maxWidth: 300 }}>
-          <span>每輪人數上限（硬限制）</span>
-          <NumberInput
-            value={draw.batchMax}
-            min={1}
-            max={2000}
-            onChange={(v) => updateDraw({ batchMax: v })}
-          />
-          <span className="hint">大螢幕與控制台的「＋」最多只能加到這個人數的上限</span>
-        </label>
-
-        <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', lineHeight: 1.8, marginTop: 4 }}>
-          大螢幕開啟或切換獎項時，「本輪抽取」自動等於<b>該獎項還能抽幾個</b>
-          —— 切到三等獎就是 30、切到特等獎就是 1，不用手動加。
-          實際抽取還會同時受上面這個人數的上限、該獎項剩餘名額、抽獎池剩餘人數限制，
-          幾者取最小值。
-        </p>
-
-        {draw.deptCoverage && deptCount > 0 && draw.batchMax < deptCount && (
-          <p style={{ fontSize: 12.5, color: 'var(--danger-text)', lineHeight: 1.7 }}>
-            ⚠ 目前上限 {draw.batchMax} 人，低於名單合併後的 {deptCount} 個保底分組
-            {deptPart.smallDeptNames.size > 0
-              ? `（已將 ${deptPart.smallDeptNames.size} 個不滿 ${deptPart.smallDeptThreshold} 人的小部門合併為 1 組）`
-              : ''}
-            —— 「部門保底」永遠不會生效。要保證每個分組都有人中獎，
-            請把上限調到 <b>{deptCount}</b> 或更高。
-          </p>
-        )}
       </Section>
 
       <ConfirmDialog

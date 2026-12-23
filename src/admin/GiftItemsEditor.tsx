@@ -47,11 +47,11 @@ export function GiftItemsEditor({ prize, used, usedByGift, batchMax, onChange, o
   if (!enabled) {
     return (
       <div className="prize-effect-panel">
-        {used === 0 && <Switch checked={false} onChange={toggle} label="一輪同時抽出多種獎品" />}
+        {used === 0 && <Switch checked={false} onChange={toggle} label="這個獎項包含多種獎品" />}
         <p className="gift-note">
           {used > 0
             ? '這個獎項已有中獎記錄，不能改成多種獎品。請清空中獎記錄，或另外新增一個獎項。'
-            : '適合價值較低、不想一個一個抽的獎品。開啟後可逐項設定獎品，按一次開始／停止就全部抽完，每位得主各得一份。'}
+            : '開啟後可逐項設定獎品，每位得主各得一份。預設一輪同時抽完，適合價值較低的獎品；想讓得主一位一位上台抽，到「流程編排」把抽法改成接力。'}
         </p>
       </div>
     )
@@ -63,7 +63,7 @@ export function GiftItemsEditor({ prize, used, usedByGift, batchMax, onChange, o
         {used > 0 ? (
           <strong className="gift-title">多種獎品</strong>
         ) : (
-          <Switch checked onChange={toggle} label="一輪同時抽出多種獎品" />
+          <Switch checked onChange={toggle} label="這個獎項包含多種獎品" />
         )}
         <span className="gift-note">
           共 {items.length} 項、{total} 份 → 一輪抽出 <b>{total}</b> 人

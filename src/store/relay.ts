@@ -140,10 +140,9 @@ export function relaySummary(config: RelayConfig | undefined, prizes: readonly P
   return [ORDER_LABELS[config.order], config.zone === null ? '不分區' : zoneLabel(config.zone), names.join('、')].join(' · ')
 }
 
-/** 新的一場預設放入哪些獎項：不含大獎，也不含已經排在其他環節的獎項 */
-export function defaultRelayConfig(prizes: readonly Prize[], steps: readonly FlowStep[] = []): RelayConfig {
-  const planned = new Set(steps.flatMap((s) => (s.kind === 'relay' ? s.relay?.prizeIds ?? [] : [s.prizeId])))
-  const prizeIds = prizes.filter((p) => effectivePrizeTier(p) === 'normal' && !planned.has(p.id)).map((p) => p.id)
+/** 臨時加一場時預設放入哪些獎項：不含大獎 */
+export function defaultRelayConfig(prizes: readonly Prize[]): RelayConfig {
+  const prizeIds = prizes.filter((p) => effectivePrizeTier(p) === 'normal').map((p) => p.id)
   return { order: 'relay', zone: null, prizeIds }
 }
 

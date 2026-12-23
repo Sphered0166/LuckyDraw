@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { nativePageOf, startIndexOf } from '../lib/flow'
+import { nativePageOf, startIndexOf, stepTitle } from '../lib/flow'
 import { giftLabel, winnerText } from '../lib/gifts'
 import { relayStatus, relaySummary, useRelay } from '../store/relay'
 import { RelayButton } from '../components/RelayButton'
@@ -72,7 +72,7 @@ export function RemoteFlowTab({
                 : '自由抽獎'}
           </small>
         </div>
-        <div className="remote-now-title">{active ? active.title : '抽獎大螢幕'}</div>
+        <div className="remote-now-title">{active ? stepTitle(active, prizes) : '抽獎大螢幕'}</div>
         <div className="remote-now-sub">
           {active?.kind === 'slides'
             ? `${active.nativePlayback ? `原 PPT 第 ${nativePageOf(active, flow.slideIndex)} 頁` : ''}${active.slideAssetIds.length > 1 ? `${active.nativePlayback ? ' · ' : ''}${activeIndex < 0 ? '整份 PPT' : '本環節'} ${flow.slideIndex + 1} / ${active.slideAssetIds.length} 頁` : (active.nativePlayback ? '' : '單頁圖片')}${nativeRunning && nativeClick?.count ? ` · 動畫 ${nativeClick.index}/${nativeClick.count}` : ''}`
@@ -226,7 +226,7 @@ export function RemoteFlowTab({
                     {step.kind === 'slides' ? 'PPT' : step.kind === 'lottery' ? '抽獎' : step.kind === 'relay' ? '接力' : '過場'}
                   </span>
                   <div className="remote-step-main">
-                    <strong>{step.title}</strong>
+                    <strong>{stepTitle(step, prizes)}</strong>
                     <small>
                       {step.kind === 'slides'
                         ? (step.slideAssetIds.length === 1 && step.pptxAssetId

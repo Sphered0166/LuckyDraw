@@ -90,10 +90,12 @@ async function device(role) {
     removeEventListener: target.removeEventListener.bind(target),
     dispatchEvent: target.dispatchEvent.bind(target),
   }
+  const page = new EventTarget()
+  const document = Object.assign(page, { hidden: false })
   const memory = new Map()
   const storage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v), removeItem: (k) => memory.delete(k) }
   const context = vm.createContext({
-    window, document: { hidden: false }, localStorage: storage, sessionStorage: storage, EventSource: FakeEventSource,
+    window, document, localStorage: storage, sessionStorage: storage, EventSource: FakeEventSource,
     crypto, console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams, CustomEvent, Event, performance,
     fetch: (url, init) => (d.offline ? Promise.reject(new TypeError('offline')) : fetch(base + url, init)),
   })
@@ -104,6 +106,10 @@ async function device(role) {
   const stopLive = app.useLive.getState().init(role)
   Object.assign(d, {
     app,
+    setHidden(hidden) {
+      document.hidden = hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+    },
     wake() {
       d.asleep = false
       for (const [type, data] of d.queue.splice(0)) d.source?.handlers[type]?.({ data })
@@ -219,4 +225,28 @@ test('資料檔損壞時使用上一份備份，不換成示範資料', async ()
   // 記事本存檔會加 BOM，不算損壞
   fs.writeFileSync(file('people'), `\uFEFF${JSON.stringify(people)}`)
   assert.equal((await get()).length, 40)
+})
+
+test('別台剛存的修改還沒收到時自己也存檔：不會漏掉對方的修改', { timeout: 20000 }, async () => {
+  const phone = await device('remote')
+  phone.asleep = true
+  const save = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
+  await save({ prizes: [{ id: 'late', name: '剛加的獎項', gift: '禮物', total: 3, maxDraw: 3 }] })
+  phone.data.updateBackground({ dim: 7 })
+  await phone.app.flushPersistenceNow()
+  await until(() => phone.data.prizes.some((p) => p.id === 'late'), '收到對方的修改')
+  assert.equal(phone.data.background.dim, 7)
+  await save({ prizes: [{ id: 'p', name: '獎', gift: '禮物', total: 40, maxDraw: 40 }] })
+})
+
+test('頁面在背景時別台改了資料：切回前景立刻補上，不必等輪詢', { timeout: 20000 }, async () => {
+  const admin = await device('remote')
+  admin.setHidden(true)
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [...prizes, { id: 'bg', name: '背景時新增', gift: '禮物', total: 1, maxDraw: 1 }] }) })
+  await wait(2800)
+  assert.ok(!admin.data.prizes.some((p) => p.id === 'bg'), '背景時不輪詢')
+  const start = Date.now()
+  admin.setHidden(false)
+  await until(() => admin.data.prizes.some((p) => p.id === 'bg'), '切回前景後補上')
+  assert.ok(Date.now() - start < 1000)
 })

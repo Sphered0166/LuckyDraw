@@ -3,16 +3,18 @@ import { Link } from 'react-router-dom'
 import { useStore, roundCount, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useRelaySession, useRelaySync } from '../store/relay'
-import { usePool, useCurrentPrize, useEffectiveBatch, useUsedCounts } from '../hooks/useLottery'
+import { useDrawItems, usePool, useCurrentPrize, useEffectiveBatch, useUsedCounts } from '../hooks/useLottery'
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { useBgm } from '../hooks/useBgm'
 import { reloadFromSource, useStorage } from '../lib/persist'
-import { activeFlowStep } from '../lib/flow'
+import { activeFlowStep, startIndexOf, stepOfPrize } from '../lib/flow'
+import { cueFlowStep, prepareDraw } from '../lib/flowCue'
 import { eventsUrl, setDisplayTarget } from '../lib/api'
 import { backgroundStyle } from '../lib/theme'
 import { playSfx, unlockAudio } from '../lib/audio'
 import { sample } from '../lib/random'
 import { RelayArena } from '../components/RelayArena'
+import { StageSchedule } from '../components/StageSchedule'
 import { EmptySeat, PersonCard } from '../components/PersonCard'
 import { Confetti, type ConfettiTier } from '../components/Confetti'
 import { BUILTIN_EFFECT_VIDEOS, effectivePrizeTier, resolvePrizeEffect } from '../lib/prizeEffect'
@@ -20,8 +22,6 @@ import { computeStageWallLayout, type StageWallLayout } from '../lib/stageLayout
 import { toast } from '../components/Toast'
 import { giftLabel, winnerOf } from '../lib/gifts'
 import type { Person, Winner } from '../store/types'
-
-const MEDALS = ['✧', '♔', '✦', '◇']
 
 function wallStyleFromLayout(layout: StageWallLayout | null): CSSProperties | undefined {
   if (!layout) return undefined
@@ -62,7 +62,6 @@ export default function StagePage() {
   const batch = useStore((s) => s.batch)
   const flow = useStore((s) => s.flow)
   const selectedPrizeId = useStore((s) => s.selectedPrizeId)
-  const setSelectedPrize = useStore((s) => s.setSelectedPrize)
   const stepBatch = useStore((s) => s.stepBatch)
   const updateDraw = useStore((s) => s.updateDraw)
   const syncBatchToPrize = useStore((s) => s.syncBatchToPrize)
@@ -82,6 +81,9 @@ export default function StagePage() {
   const resetLive = useLive((s) => s.resetLive)
   const storageMode = useStorage((s) => s.mode)
   const flowStep = activeFlowStep(flow)
+  const items = useDrawItems()
+  /** 流程還沒開始，或剛離開某個環節：不預告任何獎項，等主持人推進流程 */
+  const standby = phase === 'idle' && flowStep?.kind !== 'lottery' && !!stepOfPrize(flow, selectedPrizeId)
 
   useEffect(() => init('stage'), [init])
   useRelaySync()
@@ -211,7 +213,7 @@ export default function StagePage() {
   }, [toggleFullscreen])
 
   /* ---------------- 快捷鍵 ---------------- */
-  const canDraw = effectiveBatch > 0
+  const canDraw = standby || effectiveBatch > 0
   const [stopReady, setStopReady] = useState(false)
   const [autoStopLeft, setAutoStopLeft] = useState(0)
 
@@ -261,6 +263,14 @@ export default function StagePage() {
     if (preparingDraw.current) return
     preparingDraw.current = true
     try {
+      if (standby) {
+        const { steps, activeStepId } = useStore.getState().flow
+        const next = steps[steps.findIndex((s) => s.id === activeStepId) + 1]
+        if (next) await cueFlowStep(next.id, startIndexOf(next))
+        else toast('流程已經結束')
+        return
+      }
+      if (!(await prepareDraw())) return
       // 先存好並取得最新名單與記錄，避免用過期資料抽到已中獎的人
       await reloadFromSource()
       if (storageMode === 'json') await setDisplayTarget('stage')
@@ -268,21 +278,15 @@ export default function StagePage() {
     } catch (error) {
       toast(error instanceof Error ? error.message : '無法切換到抽獎大螢幕')
     } finally { preparingDraw.current = false }
-  }, [phase, stopReady, canDraw, blockReason, startDraw, stopDraw, storageMode])
+  }, [phase, standby, stopReady, canDraw, blockReason, startDraw, stopDraw, storageMode])
 
-  const selectPrize = useCallback((id: string) => {
-    if (phase === 'rolling') return
-    // 揭曉態切獎時先回到待機，避免中央獎項仍停留在上一輪。
-    if (phase === 'done') resetLive()
-    setSelectedPrize(id)
-  }, [phase, resetLive, setSelectedPrize])
-
+  /** ↑ / ↓ 依流程順序切換抽獎環節（跳過 PPT 與過場） */
   const stepPrize = useCallback((delta: -1 | 1) => {
-    if (phase === 'rolling' || prizes.length < 2) return
-    const current = Math.max(0, prizes.findIndex((item) => item.id === selectedPrizeId))
-    const next = (current + delta + prizes.length) % prizes.length
-    selectPrize(prizes[next].id)
-  }, [phase, prizes, selectedPrizeId, selectPrize])
+    if (phase === 'rolling' || !items.length) return
+    const current = items.findIndex((item) => item.active)
+    const next = current < 0 ? (delta > 0 ? 0 : items.length - 1) : (current + delta + items.length) % items.length
+    if (next !== current) void items[next].select()
+  }, [phase, items])
 
   /* ---------------- 抽中後全螢幕名單狀態（同步派生，杜絕 rolling -> done 閃斷 1 幀解除安裝影片） ---------------- */
   const [dismissedRoundId, setDismissedRoundId] = useState<string | null>(null)
@@ -333,6 +337,10 @@ export default function StagePage() {
       if (target && (target.matches('input,textarea,select') || target.isContentEditable)) return
       if (target?.matches('button')) return
       if (e.key.toLowerCase() === 'f' && !e.repeat) void toggleFullscreen()
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (!e.repeat) stepPrize(e.key === 'ArrowUp' ? -1 : 1)
+      }
       if (relay) return // 其餘按鍵由接力抽獎畫面處理
       if (e.key === 'Escape' && showcaseOpen && phase !== 'rolling') {
         e.preventDefault()
@@ -359,10 +367,6 @@ export default function StagePage() {
           }
         }
       }
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-        e.preventDefault()
-        if (!e.repeat) stepPrize(e.key === 'ArrowUp' ? -1 : 1)
-      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -381,7 +385,7 @@ export default function StagePage() {
     () => records.filter((r) => r.prizeId === displayPrize.id).map(winnerOf),
     [records, displayPrize.id],
   )
-  const reviewingWinners = phase === 'idle' && remaining === 0 && prizeWinners.length > 0
+  const reviewingWinners = !standby && phase === 'idle' && remaining === 0 && prizeWinners.length > 0
 
   const activeNames: Winner[] = phase === 'done' ? snapshot.winners : rollingNames
 
@@ -390,7 +394,7 @@ export default function StagePage() {
     phase === 'idle'
       ? reviewingWinners
         ? prizeWinners.length
-        : effectiveBatch
+        : standby ? 0 : effectiveBatch
       : activeNames.length
 
   const roundLabel = useMemo(() => {
@@ -713,33 +717,10 @@ export default function StagePage() {
             <>
           <section className="draw-layout">
             <aside className="prize-panel">
-              <div className="panel-label">
-                今晚的幸運 <span>PRIZES</span>
-              </div>
-              <div className="prize-list">
-                {prizes.map((p, i) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`prize-option${p.id === displayPrize.id ? ' selected' : ''}`}
-                    aria-pressed={p.id === displayPrize.id}
-                    disabled={phase === 'rolling'}
-                    onClick={() => selectPrize(p.id)}
-                  >
-                    <span className="medal">{MEDALS[i % MEDALS.length]}</span>
-                    <span className="prize-meta">
-                      <strong>{p.name}</strong>
-                      <small>{giftLabel(p)}</small>
-                    </span>
-                    <span className="quota" title={`獎品 ${p.total} 份 · 本輪最多抽 ${prizeLimit(p)} 份`}>
-                      {usedCounts[p.id] ?? 0}/{prizeLimit(p)}
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <StageSchedule items={items} disabled={phase === 'rolling'} />
               <div className="pool-summary">
                 <span>參與抽獎</span>
-                <strong>{pool.length} 人</strong>
+                <strong>{standby ? people.length : pool.length} 人</strong>
                 <small>
                   {draw.maxWinsPerPerson > 1
                     ? `每人最多中獎 ${draw.maxWinsPerPerson} 次`
@@ -866,10 +847,12 @@ export default function StagePage() {
 
               <div className="center-stage">
                 <div className="prize-caption">
-                  {displayPrize.name}
-                  <small>
-                    {giftLabel(displayPrize)} · 剩餘 {remaining} 名
-                  </small>
+                  {standby ? '抽獎即將開始' : displayPrize.name}
+                  {!standby && (
+                    <small>
+                      {giftLabel(displayPrize)} · 剩餘 {remaining} 名
+                    </small>
+                  )}
                 </div>
 
                 <div
@@ -917,7 +900,7 @@ export default function StagePage() {
           </section>
 
           <div className="draw-controls">
-            <div className="batch">
+            {!standby && <div className="batch">
               本輪抽取
               <button
                 type="button"
@@ -953,7 +936,7 @@ export default function StagePage() {
               ) : (
                 <span className="cap">上限 {draw.batchMax} 人</span>
               )}
-            </div>
+            </div>}
 
             <button
               type="button"
@@ -969,6 +952,8 @@ export default function StagePage() {
                   : '幸運匯聚中…'
                 : !canDraw
                   ? blockReason
+                  : standby
+                    ? flowStep ? '下一環節 →' : '開始流程 →'
                   : phase === 'done'
                     ? '✦ 繼續抽獎'
                     : '✦ 開始抽獎'}

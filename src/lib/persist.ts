@@ -203,7 +203,8 @@ export async function hydrate(): Promise<StorageMode> {
       if (alignedBatch !== savedBatch) {
         const saved = await api.patchState({ settings: { batch: alignedBatch } })
         if (saved) {
-          lastRev = saved.rev
+          // 版本多跳了，代表期間別台也存了檔：不推進版本，下次輪詢會補拉
+          if (saved.rev === lastRev + 1) lastRev = saved.rev
           refs = snapshotRefs()
         }
       }
@@ -310,15 +311,18 @@ export function startPersistence(): () => void {
     refs = cur
 
     let savedRev: number | undefined
+    const expectedRev = lastRev + 1
     if (useStorage.getState().mode === 'json') {
       useStorage.getState().patch({ saving: true })
       const res = await api.patchState(patch)
       if (res) {
-        lastRev = res.rev
         savedRev = res.rev
         const conflicts = res.conflictRounds ?? []
-        if (conflicts.length || (res.recordsTotal ?? cur.records.length) !== cur.records.length) {
-          // 別台裝置有這裡沒有的記錄，或同一輪已由別台開出：以伺服器為準（不能在 flush 裡等，會互相卡住）
+        const missed = res.rev !== expectedRev
+        // 漏了別台的版本就不推進：下面這次補拉若失敗，輪詢仍會再補
+        if (!missed) lastRev = res.rev
+        if (missed || conflicts.length || (res.recordsTotal ?? cur.records.length) !== cur.records.length) {
+          // 期間別台也存了檔、別台有這裡沒有的記錄，或同一輪已由別台開出：以伺服器為準（不能在 flush 裡等，會互相卡住）
           setTimeout(() => {
             void reloadFromSource().then(() => {
               if (conflicts.length) window.dispatchEvent(new CustomEvent('lucky-night:round-conflict', { detail: conflicts }))
@@ -347,6 +351,12 @@ export function startPersistence(): () => void {
 
   activeFlush = flush
 
+  // 在背景時不輪詢，切回來要立刻補上，免得拿舊資料去改
+  const onVisible = () => {
+    if (!disposed && !document.hidden) void reloadFromSource()
+  }
+  document.addEventListener('visibilitychange', onVisible)
+
   function scheduleFlush(ms: number) {
     if (disposed) return
     if (saveTimer) clearTimeout(saveTimer)
@@ -373,6 +383,7 @@ export function startPersistence(): () => void {
     if (saveTimer) clearTimeout(saveTimer)
     if (pollTimer) clearInterval(pollTimer)
     window.removeEventListener('lucky-night:data-invalidate', onRemoteInvalidate)
+    document.removeEventListener('visibilitychange', onVisible)
     unsubscribe()
     dataChannel?.close()
     dataChannel = null

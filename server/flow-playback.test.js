@@ -48,7 +48,7 @@ test('direct page 31 survives store normalization and remote sync without duplic
     pages: Array.from({ length: 31 }, (_, index) => ({ assetId: `${index + 1}.png`, pptxAssetId: 'annual.pptx', pptxPage: index + 1 })),
   }
   state.setFlow({
-    activeStepId: null, slideIndex: 0, decks: [deck],
+    activeStepId: null, slideIndex: 0, prizesLoaded: true, decks: [deck],
     steps: [{ id: 'lottery', kind: 'lottery', title: 'Lottery', slideAssetIds: [], prizeId: originalPrize }],
   })
   state.activateFlowStep(deckPlaybackId(deck), 30)

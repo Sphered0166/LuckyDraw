@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
-import { relayAllowsDraw, useRelaySession, useRelaySync } from '../store/relay'
+import { useRelaySession, useRelaySync } from '../store/relay'
 import { flushPersistenceNow, hydrate, reloadFromSource, useStorage } from '../lib/persist'
 import { authenticateRemote, extractUrlToken, fetchHealth, setDisplayTarget, setStoredRemoteToken } from '../lib/api'
-import { useCurrentPrize, useEffectiveBatch, usePool, useUsedCounts } from '../hooks/useLottery'
+import { prepareDraw } from '../lib/flowCue'
+import { useCurrentPrize, useDrawItems, useEffectiveBatch, usePool, useUsedCounts } from '../hooks/useLottery'
 import { useFlowController } from '../hooks/useFlowController'
 import { eligiblePeople } from '../lib/zones'
 import { winnerOf } from '../lib/gifts'
@@ -134,8 +135,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
   const people = useStore((s) => s.people)
   const records = useStore((s) => s.records)
   const draw = useStore((s) => s.draw)
-  const selectedPrizeId = useStore((s) => s.selectedPrizeId)
-  const setSelectedPrize = useStore((s) => s.setSelectedPrize)
+  const items = useDrawItems()
   const stepBatch = useStore((s) => s.stepBatch)
   const storageMode = useStorage((s) => s.mode)
 
@@ -209,15 +209,6 @@ function RemoteController({ deviceId }: { deviceId: string }) {
     return () => clearTimeout(timer)
   }, [rolling])
 
-  // 手機切回前台時主動重新整理一次狀態，避免螢幕關閉期間錯過的變更。
-  useEffect(() => {
-    const onVisible = () => {
-      if (!document.hidden) void reloadFromSource()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [])
-
   const handleDraw = async () => {
     if (rolling) {
       if (!stopReady) return
@@ -231,7 +222,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
     if (preparingDraw.current) return
     preparingDraw.current = true
     try {
-      if (!(await relayAllowsDraw())) return
+      if (!(await prepareDraw())) return
       // 先存好並取得最新名單與記錄，避免手機剛喚醒時用過期資料抽到已中獎的人
       await reloadFromSource()
       if (storageMode === 'json') await setDisplayTarget('stage')
@@ -242,13 +233,6 @@ function RemoteController({ deviceId }: { deviceId: string }) {
     } finally {
       preparingDraw.current = false
     }
-  }
-
-  const handleSelectPrize = (id: string) => {
-    if (rolling) return
-    if (phase === 'done') resetLive()
-    setSelectedPrize(id)
-    void flushPersistenceNow()
   }
 
   const handleStepBatch = (delta: -1 | 1) => {
@@ -364,10 +348,8 @@ function RemoteController({ deviceId }: { deviceId: string }) {
           />
         ) : (
           <RemoteLotteryTab
-            prizes={prizes}
+            items={items}
             prize={prize}
-            selectedPrizeId={selectedPrizeId}
-            usedCounts={usedCounts}
             remaining={remaining}
             poolCount={pool.length}
             batch={batch}
@@ -384,7 +366,6 @@ function RemoteController({ deviceId }: { deviceId: string }) {
             cueBusy={cueBusy}
             onDraw={handleDraw}
             onStepBatch={handleStepBatch}
-            onSelectPrize={handleSelectPrize}
             onSendCmd={sendCmd}
             onAskReset={() => setAskReset(true)}
             onReturnToStage={() => activate(null)}

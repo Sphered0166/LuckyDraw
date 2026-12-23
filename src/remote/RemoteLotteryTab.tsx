@@ -2,13 +2,14 @@ import { prizeLimit } from '../store/useStore'
 import type { DeptDrawStrategyInfo } from '../lib/draw'
 import { giftLabel, winnerText } from '../lib/gifts'
 import type { CmdKind } from '../store/live'
+import { RelayButton } from '../components/RelayButton'
+import { useRelaySession } from '../store/relay'
+import type { DrawItem } from '../hooks/useLottery'
 import type { DrawSettings, FlowStep, Phase, Prize, Winner } from '../store/types'
 
 export function RemoteLotteryTab({
-  prizes,
+  items,
   prize,
-  selectedPrizeId,
-  usedCounts,
   remaining,
   poolCount,
   batch,
@@ -25,15 +26,12 @@ export function RemoteLotteryTab({
   cueBusy,
   onDraw,
   onStepBatch,
-  onSelectPrize,
   onSendCmd,
   onAskReset,
   onReturnToStage,
 }: {
-  prizes: Prize[]
+  items: DrawItem[]
   prize: Prize
-  selectedPrizeId: string
-  usedCounts: Record<string, number>
   remaining: number
   poolCount: number
   batch: number
@@ -50,13 +48,25 @@ export function RemoteLotteryTab({
   cueBusy: boolean
   onDraw: () => Promise<void>
   onStepBatch: (delta: -1 | 1) => void
-  onSelectPrize: (id: string) => void
   onSendCmd: (cmd: CmdKind) => void
   onAskReset: () => void
   onReturnToStage: () => Promise<void>
 }) {
+  const relay = useRelaySession()
   return (
     <>
+      {relay ? (
+      <section className="remote-card highlight">
+        <div className="remote-card-head">
+          <h2>接力抽獎</h2>
+          <small>已抽 {relay.done} 人 · 剩 {relay.giftsLeft} 份</small>
+        </div>
+        <div className="remote-now-title">{relay.title}</div>
+        {relay.step === 'finished'
+          ? <p className="remote-hint">這場已經抽完，可以切換到下一個獎項。</p>
+          : <RelayButton className="remote-cta remote-cta-start" rollingClass="remote-cta-stop" />}
+      </section>
+      ) : (
       <section className="remote-card highlight">
         <div className="remote-card-head">
           <h2>目前抽獎</h2>
@@ -124,6 +134,7 @@ export function RemoteLotteryTab({
           </>
         ) : null}
       </section>
+      )}
 
       <section className="remote-card">
         <div className="remote-card-head">
@@ -131,23 +142,18 @@ export function RemoteLotteryTab({
           <small>點選同步到大螢幕</small>
         </div>
         <div className="remote-prize-grid">
-          {prizes.map((p) => {
-            const used = usedCounts[p.id] ?? 0
-            const limit = prizeLimit(p)
-            const activePrize = p.id === selectedPrizeId
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className={`remote-prize-btn${activePrize ? ' active' : ''}`}
-                disabled={rolling}
-                onClick={() => onSelectPrize(p.id)}
-              >
-                <strong>{p.name}</strong>
-                <span>{used >= limit ? '已抽滿' : `已抽 ${used}/${limit}`}</span>
-              </button>
-            )
-          })}
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`remote-prize-btn${item.active ? ' active' : ''}`}
+              disabled={rolling}
+              onClick={() => void item.select()}
+            >
+              <strong>{item.title}</strong>
+              <span>{item.done ? '已抽完' : `已抽 ${item.used}/${item.limit}`}{item.step?.kind === 'relay' && ' · 接力'}</span>
+            </button>
+          ))}
         </div>
       </section>
 

@@ -113,8 +113,12 @@ export type FlowStep = {
   nativePlayback?: boolean
   /** 每次進入本環節時從第幾張已選頁開始，零基；與來源 PPTX 頁碼無關。 */
   startSlideIndex?: number
-  /** 抽獎環節要切換到的獎項。 */
+  /** 一般抽獎環節的獎項；接力抽獎的獎項在 relay.prizeIds */
   prizeId: string | null
+  /** 抽獎環節：輪到之前就列在大螢幕的獎項清單上。預設不顯示，輪到時才出現 */
+  show?: boolean
+  /** 一般抽獎每輪抽幾位；沒有這個欄位代表一次抽完 */
+  batch?: number
   /** 接力抽獎環節的設定 */
   relay?: RelayConfig
 }
@@ -124,6 +128,8 @@ export type EventFlow = {
   /** null 為抽獎大螢幕；deck:<素材 ID> 為直接播放整份 PPT，不建立編排環節。 */
   activeStepId: string | null
   slideIndex: number
+  /** 已把獎項排進流程。沒有這個欄位的是舊資料，讀取時補排一次；之後移除的環節不會再自動加回 */
+  prizesLoaded?: boolean
   /** PPTX 素材庫：第二輪想用同一份 deck 的另外幾頁時，直接從這裡挑，不必再導一次。 */
   decks?: FlowDeck[]
 }

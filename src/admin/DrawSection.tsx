@@ -1,9 +1,15 @@
+import { useMemo } from 'react'
 import { useStore } from '../store/useStore'
+import { partitionMergedDeptGroups } from '../lib/draw'
 import { NumberInput, Section, Switch } from './ui'
 
 export function DrawSection() {
   const draw = useStore((s) => s.draw)
   const updateDraw = useStore((s) => s.updateDraw)
+  const people = useStore((s) => s.people)
+  /** 合併 <5 人小部門後的有效保底分組數 —— 決定「部門保底」要到多少人一輪才會生效 */
+  const deptPart = useMemo(() => partitionMergedDeptGroups(people), [people])
+  const deptCount = deptPart.groups.size
 
   return (
     <>
@@ -42,6 +48,35 @@ export function DrawSection() {
             <span className="hint">0 表示手動點停止；設成 3 就是滾動 3 秒後自動揭曉</span>
           </label>
         </div>
+      </Section>
+
+      <Section title="每輪抽取人數" sub="ROUND LIMIT">
+        <label className="field" style={{ maxWidth: 300 }}>
+          <span>每輪人數上限（硬限制）</span>
+          <NumberInput
+            value={draw.batchMax}
+            min={1}
+            max={2000}
+            onChange={(v) => updateDraw({ batchMax: v })}
+          />
+          <span className="hint">大螢幕與控制台的「＋」最多只能加到這個人數的上限</span>
+        </label>
+
+        <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', lineHeight: 1.8, marginTop: 4 }}>
+          預設一次把該獎項剩下的名額抽完；想分幾輪抽，到「流程編排」該獎項的設定改「每輪抽幾位」。
+          實際人數還會受上面這個上限、剩餘名額與可抽人數限制，取最小值。
+        </p>
+
+        {draw.deptCoverage && deptCount > 0 && draw.batchMax < deptCount && (
+          <p style={{ fontSize: 12.5, color: 'var(--danger-text)', lineHeight: 1.7 }}>
+            ⚠ 目前上限 {draw.batchMax} 人，低於名單合併後的 {deptCount} 個保底分組
+            {deptPart.smallDeptNames.size > 0
+              ? `（已將 ${deptPart.smallDeptNames.size} 個不滿 ${deptPart.smallDeptThreshold} 人的小部門合併為 1 組）`
+              : ''}
+            —— 「部門保底」永遠不會生效。要保證每個分組都有人中獎，
+            請把上限調到 <b>{deptCount}</b> 或更高。
+          </p>
+        )}
       </Section>
 
       <Section title="中獎規則" sub="RULES">

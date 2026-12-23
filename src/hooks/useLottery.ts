@@ -1,7 +1,11 @@
 import { useMemo } from 'react'
 import { eligiblePeople } from '../lib/zones'
+import { activeFlowStep, isDrawStep, stepPrizeIds, stepTitle, unplacedPrizes } from '../lib/flow'
+import { giftLabel } from '../lib/gifts'
+import { cueFlowStep, selectPrize } from '../lib/flowCue'
+import { isOpenRelay, ORDER_LABELS, useRelay } from '../store/relay'
 import { useStore, usedCount, winCountMap, prizeLimit } from '../store/useStore'
-import type { Person, Prize } from '../store/types'
+import type { FlowStep, Person, Prize } from '../store/types'
 
 /**
  * 抽獎池：分區符合該獎項、且未達中獎次數上限的人；傳 null 代表不限獎項（整場統計用）。
@@ -53,6 +57,60 @@ export function useEffectiveBatch(): number {
     const remaining = Math.max(0, prizeLimit(prize) - used)
     return Math.max(0, Math.min(batch, remaining, pool.length))
   }, [batch, records, pool, prize])
+}
+
+/** 可以抽的項目：流程裡的抽獎環節，後面接還沒排進流程的獎項 */
+export type DrawItem = {
+  key: string
+  /** null 代表獎項還沒排進流程 */
+  step: FlowStep | null
+  title: string
+  note: string
+  used: number
+  limit: number
+  done: boolean
+  active: boolean
+  /** 輪到之前就列在大螢幕上 */
+  show: boolean
+  select: () => Promise<boolean>
+}
+
+export function useDrawItems(): DrawItem[] {
+  const flow = useStore((s) => s.flow)
+  const prizes = useStore((s) => s.prizes)
+  const selected = useStore((s) => s.selectedPrizeId)
+  const { session, sessions } = useRelay((s) => s.view)
+  const used = useUsedCounts()
+  return useMemo(() => {
+    const count = (list: readonly Prize[]) => ({
+      used: list.reduce((sum, p) => sum + (used[p.id] ?? 0), 0),
+      limit: list.reduce((sum, p) => sum + prizeLimit(p), 0),
+    })
+    const steps = flow.steps.filter(isDrawStep).flatMap((step): DrawItem[] => {
+      const ids = stepPrizeIds(step)
+      const list = prizes.filter((p) => ids.includes(p.id))
+      if (!list.length) return []
+      const n = count(list)
+      const own = sessions.find((s) => s.stepId === step.id)
+      return [{
+        key: step.id,
+        step,
+        title: stepTitle(step, prizes),
+        note: step.relay ? ORDER_LABELS[step.relay.order] : giftLabel(list[0]),
+        ...n,
+        done: n.used >= n.limit || (!!own && !isOpenRelay(own)),
+        active: step.id === flow.activeStepId,
+        show: !!step.show,
+        select: () => cueFlowStep(step.id),
+      }]
+    })
+    const idle = !activeFlowStep(flow) && !session
+    const rest = unplacedPrizes(flow, prizes).map((p): DrawItem => {
+      const n = count([p])
+      return { key: p.id, step: null, title: p.name, note: giftLabel(p), ...n, done: n.used >= n.limit, active: idle && p.id === selected, show: false, select: () => selectPrize(p.id) }
+    })
+    return [...steps, ...rest]
+  }, [flow, prizes, selected, session, sessions, used])
 }
 
 export function currentUsedCount(): number {

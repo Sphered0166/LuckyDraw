@@ -368,6 +368,8 @@
   border-radius: 9px;
 }
 
+.prize-list-empty { padding: 14px 12px; font-size: 14px; color: var(--muted-dim); }
+
 .prize-option.selected {
   border-color: var(--gold-line);
   background: linear-gradient(110deg, #c29d5125, #c29d5106);

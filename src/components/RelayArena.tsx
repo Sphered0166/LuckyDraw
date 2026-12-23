@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { prizeLimit, useStore } from '../store/useStore'
-import { isOpenRelay, ORDER_LABELS, useRelay, type RelaySession } from '../store/relay'
-import { useUsedCounts } from '../hooks/useLottery'
+import { useStore } from '../store/useStore'
+import { ORDER_LABELS, useRelay, type RelaySession } from '../store/relay'
+import { useDrawItems } from '../hooks/useLottery'
+import { startIndexOf } from '../lib/flow'
+import { cueFlowStep } from '../lib/flowCue'
 import { effectivePrizeTier } from '../lib/prizeEffect'
 import { playSfx } from '../lib/audio'
 import { randomInt } from '../lib/random'
 import { Confetti, type ConfettiTier } from './Confetti'
 import { RelayButton, useRelayButton } from './RelayButton'
+import { StageSchedule } from './StageSchedule'
 
 const STRIP_LIMIT = 6
 const ORDER_LIMIT = 25
@@ -118,45 +121,6 @@ function Center({ session }: { session: RelaySession }) {
   }
 }
 
-/** 今晚的抽獎流程（不列 PPT 與過場），目前這一場保持在可見範圍 */
-function Schedule({ session }: { session: RelaySession }) {
-  const steps = useStore((s) => s.flow.steps)
-  const prizes = useStore((s) => s.prizes)
-  const sessions = useRelay((s) => s.view.sessions)
-  const used = useUsedCounts()
-  const current = useRef<HTMLLIElement>(null)
-  useEffect(() => {
-    const item = current.current
-    const list = item?.parentElement
-    if (item && list) list.scrollTop = item.offsetTop - list.offsetTop - (list.clientHeight - item.clientHeight) / 2
-  }, [session.stepId])
-
-  const items = steps.flatMap((step) => {
-    if (step.kind === 'relay') {
-      const own = sessions.find((s) => s.stepId === step.id)
-      const done = !!own && !isOpenRelay(own)
-      return [{ id: step.id, title: step.title, done, note: done ? '✓' : own?.done ? `已抽 ${own.done}` : '' }]
-    }
-    const prize = step.kind === 'lottery' && prizes.find((p) => p.id === step.prizeId)
-    if (!prize) return []
-    const n = used[prize.id] ?? 0
-    const done = n >= prizeLimit(prize)
-    return [{ id: step.id, title: step.title, done, note: done ? '✓' : `${n}/${prizeLimit(prize)}` }]
-  })
-  return (
-    <ol className="relay-schedule">
-      {items.map((item) => {
-        const active = item.id === session.stepId
-        return (
-          <li key={item.id} ref={active ? current : undefined} aria-current={active ? 'step' : undefined} className={active ? 'active' : item.done ? 'done' : ''}>
-            <span>{item.title}</span><em>{item.note}</em>
-          </li>
-        )
-      })}
-    </ol>
-  )
-}
-
 /** 大螢幕的接力抽獎畫面，取代一般抽獎的獎項列與名字牆 */
 export function RelayArena({ session }: { session: RelaySession }) {
   const prizes = useStore((s) => s.prizes)
@@ -164,6 +128,10 @@ export function RelayArena({ session }: { session: RelaySession }) {
   const draw = useStore((s) => s.draw)
   const send = useRelay((s) => s.send)
   const { rolling, press } = useRelayButton()
+  const items = useDrawItems()
+  const steps = useStore((s) => s.flow.steps)
+  const at = steps.findIndex((s) => s.id === session.stepId)
+  const next = at >= 0 ? steps[at + 1] : undefined
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -203,10 +171,7 @@ export function RelayArena({ session }: { session: RelaySession }) {
       <section className="draw-layout relay-layout">
         <aside className="prize-panel">
           {session.stepId ? (
-            <>
-              <div className="panel-label">今晚流程 <span>SCHEDULE</span></div>
-              <Schedule session={session} />
-            </>
+            <StageSchedule items={items} disabled={rolling} />
           ) : (
             <>
               <div className="panel-label">{session.upcoming.length ? <>接下來 <span>NEXT</span></> : session.title}</div>
@@ -253,7 +218,9 @@ export function RelayArena({ session }: { session: RelaySession }) {
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => void send('skip')}>不在場，跳過</button>
         )}
         {session.step === 'finished' && (
-          <button type="button" className="btn btn-outline" onClick={() => void send('end')}>回到一般抽獎</button>
+          next
+            ? <button type="button" className="btn btn-outline" onClick={() => void cueFlowStep(next.id, startIndexOf(next))}>下一環節 →</button>
+            : <button type="button" className="btn btn-outline" onClick={() => void (session.stepId ? cueFlowStep(null) : send('end'))}>結束本場</button>
         )}
         <div className="shortcut">
           <kbd>Space</kbd> 開始 / 停止 / 下一位 <span>·</span> <kbd>F</kbd> 全螢幕

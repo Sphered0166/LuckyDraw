@@ -1,4 +1,4 @@
-import type { EventFlow, FlowDeck, FlowSlidePage, FlowStep } from '../store/types'
+import type { EventFlow, FlowDeck, FlowSlidePage, FlowStep, Prize, RelayConfig, RelayOrder } from '../store/types'
 
 export function deckPlaybackId(deck: FlowDeck): string {
   return `deck:${deck.id}`
@@ -15,6 +15,87 @@ export function activeFlowStep(flow: EventFlow): FlowStep | null {
     slideAssetIds: deck.pages.map((page) => page.assetId), sourcePages: deck.pages,
     pptxAssetId: deck.pptxAssetId, nativePlayback: !!deck.pptxAssetId, prizeId: null,
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* 獎項環節：獎項設定管「有什麼獎」，流程管「怎麼抽、何時抽、要不要先顯示」     */
+/* ------------------------------------------------------------------ */
+
+/** 抽法：一般抽獎，或接力抽獎的其中一種出場順序 */
+export type DrawMethod = 'normal' | RelayOrder
+
+/** 獎項對應的抽獎環節；id 由獎項推得，多個視窗各自補排時才會一致 */
+export function prizeStep(prizeId: string, id = `prize-${prizeId}`): FlowStep {
+  return { id, title: '', kind: 'lottery', slideAssetIds: [], sourcePages: [], pptxAssetId: null, nativePlayback: false, startSlideIndex: 0, prizeId }
+}
+
+export const isDrawStep = (step: FlowStep | null | undefined): boolean => step?.kind === 'lottery' || step?.kind === 'relay'
+
+export function stepPrizeIds(step: FlowStep): string[] {
+  if (step.kind === 'relay') return step.relay?.prizeIds ?? []
+  return step.kind === 'lottery' && step.prizeId ? [step.prizeId] : []
+}
+
+/** 環節名稱：沒有另外取名時直接用獎項名稱，獎項改名會跟著變 */
+export function stepTitle(step: FlowStep, prizes: readonly Prize[]): string {
+  if (step.title.trim() || !isDrawStep(step)) return step.title
+  const ids = stepPrizeIds(step)
+  return prizes.filter((p) => ids.includes(p.id)).map((p) => p.name).join('、') || (step.kind === 'relay' ? '接力抽獎' : '未選擇獎項')
+}
+
+/** 這個獎項排在哪一步；目前環節就有的話優先 */
+export function stepOfPrize(flow: EventFlow, prizeId: string): FlowStep | null {
+  const found = flow.steps.filter((step) => stepPrizeIds(step).includes(prizeId))
+  return found.find((step) => step.id === flow.activeStepId) ?? found[0] ?? null
+}
+
+export function unplacedPrizes(flow: EventFlow, prizes: readonly Prize[]): Prize[] {
+  const placed = new Set(flow.steps.flatMap(stepPrizeIds))
+  return prizes.filter((p) => !placed.has(p.id))
+}
+
+/** 取出獎項目前的環節，準備放到新位置；正在進行的環節不能移動，回傳 null 代表要另外新增一步 */
+export function takePrizeStep(flow: EventFlow, prizeId: string | null): { flow: EventFlow; step: FlowStep } | null {
+  const step = prizeId ? stepOfPrize(flow, prizeId) : null
+  if (!step || step.id === flow.activeStepId) return null
+  return { flow: { ...flow, steps: flow.steps.filter((s) => s !== step) }, step }
+}
+
+/** 沒有排到的獎項各補一個環節，接在指定環節之後 */
+function placeAfter(steps: FlowStep[], stepId: string, prizeIds: readonly string[], newId: () => string): FlowStep[] {
+  const placed = new Set(steps.flatMap(stepPrizeIds))
+  const at = steps.findIndex((s) => s.id === stepId) + 1
+  return [...steps.slice(0, at), ...prizeIds.filter((id) => !placed.has(id)).map((id) => prizeStep(id, newId())), ...steps.slice(at)]
+}
+
+/**
+ * 更新接力環節的設定。混進來的獎項會併入這一場（移除它原本單獨的環節），
+ * 拿掉的獎項則恢復成單獨的環節，避免同一個獎項不小心排兩次。正在進行的環節不會被移除。
+ */
+export function setRelayConfig(flow: EventFlow, stepId: string, relay: RelayConfig, newId: () => string): EventFlow {
+  const target = flow.steps.find((s) => s.id === stepId)
+  if (!target) return flow
+  const old = stepPrizeIds(target)
+  const added = relay.prizeIds.filter((id) => !old.includes(id))
+  const steps = flow.steps
+    .filter((s) => s.id === stepId || s.id === flow.activeStepId || s.kind !== 'lottery' || !s.prizeId || !added.includes(s.prizeId))
+    .map((s) => (s.id === stepId ? { ...s, relay } : s))
+  return { ...flow, steps: placeAfter(steps, stepId, old.filter((id) => !relay.prizeIds.includes(id)), newId) }
+}
+
+/** 切換抽法；接力改回一般抽獎時，第一個獎項留在原環節，其餘各自恢復成單獨的環節 */
+export function setDrawMethod(flow: EventFlow, stepId: string, method: DrawMethod, newId: () => string): EventFlow {
+  const target = flow.steps.find((s) => s.id === stepId)
+  if (!target || !isDrawStep(target)) return flow
+  const ids = stepPrizeIds(target)
+  const { relay, batch: _batch, ...rest } = target
+  if (method !== 'normal') {
+    const next: FlowStep = { ...rest, kind: 'relay', prizeId: null, relay: { order: method, zone: relay?.zone ?? null, prizeIds: ids } }
+    return { ...flow, steps: flow.steps.map((s) => (s.id === stepId ? next : s)) }
+  }
+  if (target.kind === 'lottery') return flow
+  const steps = flow.steps.map((s): FlowStep => (s.id === stepId ? { ...rest, kind: 'lottery', prizeId: ids[0] ?? null } : s))
+  return { ...flow, steps: placeAfter(steps, stepId, ids.slice(1), newId) }
 }
 
 export function startIndexOf(step: FlowStep): number {

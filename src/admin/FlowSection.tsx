@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useStore } from '../store/useStore'
+import { prizeLimit, useStore } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useStorage } from '../lib/persist'
 import { removeAsset, saveAsset } from '../lib/assets'
@@ -10,21 +10,33 @@ import {
   expandStepToSingleSlides,
   insertStepInSlideStep,
   insertStepsAt,
+  isDrawStep,
   nativeDeckOf,
   nativePageOf,
+  prizeStep,
   reorderSelection,
+  setDrawMethod,
+  setRelayConfig,
   sourcePagesOf,
   startIndexOf,
+  stepOfPrize,
+  stepPrizeIds,
+  stepTitle,
+  takePrizeStep,
+  unplacedPrizes,
+  type DrawMethod,
 } from '../lib/flow'
 import { useFlowController } from '../hooks/useFlowController'
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { toast, toastError } from '../components/Toast'
-import { Section } from './ui'
+import { useUsedCounts } from '../hooks/useLottery'
+import { zoneLabel } from '../lib/zones'
+import { NumberInput, Section, Switch } from './ui'
 import { RelayConfigFields } from './RelayConfigFields'
 import { discardRelay } from './RelaySection'
-import { defaultRelayConfig, isOpenRelay, relayStatus, relaySummary, useRelay } from '../store/relay'
+import { isOpenRelay, ORDER_LABELS, relayStatus, useRelay } from '../store/relay'
 import { FlowPageEditor, type InsertFlowDraft } from './FlowPageEditor'
-import type { FlowSlidePage, FlowStep, Prize } from '../store/types'
+import type { FlowSlidePage, FlowStep, Prize, RelayConfig } from '../store/types'
 
 function pptxPages(assetIds: string[], pptxAssetId: string | null): FlowSlidePage[] {
   return assetIds.map((assetId, index) => ({
@@ -55,19 +67,31 @@ function newStep(
   }
 }
 
-/** 新的接力抽獎環節；第二場起自動編號，方便在中獎記錄裡分辨 */
-function newRelayStep(prizes: readonly Prize[], steps: readonly FlowStep[], title = ''): FlowStep {
-  const count = steps.filter((s) => s.kind === 'relay').length
-  return { ...newStep('relay', title || (count ? `接力抽獎 ${count + 1}` : '接力抽獎')), relay: defaultRelayConfig(prizes, steps) }
-}
-
 const KIND_LABELS: Record<FlowStep['kind'], string> = { slides: 'PPT', lottery: '抽獎', relay: '接力', interlude: '過場' }
 
-/** 接力環節的設定；已經開始的場次不能改，要先清除進度 */
-function RelayStepEditor({ step, steps, onPatch }: { step: FlowStep; steps: FlowStep[]; onPatch: (patch: Partial<FlowStep>) => void }) {
+const METHODS: { key: DrawMethod; label: string }[] = [
+  { key: 'normal', label: '一般抽獎' },
+  { key: 'relay', label: `接力：${ORDER_LABELS.relay}` },
+  { key: 'list', label: `接力：${ORDER_LABELS.list}` },
+  { key: 'shuffle', label: `接力：${ORDER_LABELS.shuffle}` },
+]
+
+const ONLY_ONE = '這場至少要留一個獎項；不想用接力的話，把抽法改回「一般抽獎」'
+
+/** 抽獎環節的詳細設定：一般抽獎設定獎項與每輪人數；接力設定參加分區與要混在一起抽的獎項 */
+function DrawStepEditor({ step, steps, onPatch, onRelay }: {
+  step: FlowStep
+  steps: FlowStep[]
+  onPatch: (patch: Partial<FlowStep>) => void
+  onRelay: (relay: RelayConfig) => void
+}) {
   const prizes = useStore((s) => s.prizes)
+  const batchMax = useStore((s) => s.draw.batchMax)
+  const used = useUsedCounts()
   const started = useRelay((s) => s.view.sessions.find((x) => x.stepId === step.id))
-  if (started) {
+  const otherSteps = (prizeId: string) => steps.flatMap((s, i) => (s.id !== step.id && stepPrizeIds(s).includes(prizeId) ? [i + 1] : []))
+
+  if (step.kind === 'relay' && started) {
     return (
       <div className="relay-step-editor">
         <p className="gift-note">
@@ -77,16 +101,50 @@ function RelayStepEditor({ step, steps, onPatch }: { step: FlowStep; steps: Flow
       </div>
     )
   }
-  const prizeNote = (prizeId: string) => {
-    const others = steps.flatMap((s, i) => (
-      s.id !== step.id && (s.kind === 'relay' ? s.relay?.prizeIds.includes(prizeId) : s.kind === 'lottery' && s.prizeId === prizeId) ? [i + 1] : []
-    ))
-    return others.length ? `也排在第 ${others.join('、')} 步，先抽的會先用掉` : ''
+  if (step.kind === 'relay' && step.relay) {
+    return (
+      <div className="relay-step-editor">
+        <RelayConfigFields
+          inFlow
+          value={step.relay}
+          onChange={(relay) => (relay.prizeIds.length ? onRelay(relay) : toastError(ONLY_ONE))}
+          prizeNote={(id) => (otherSteps(id).length ? `第 ${otherSteps(id).join('、')} 步也會抽，先抽的會先用掉` : '')}
+        />
+        <p className="gift-note">人數與份數是依目前的中獎記錄試算，實際以進入這個環節時為準。</p>
+      </div>
+    )
   }
+
+  const prize = prizes.find((p) => p.id === step.prizeId)
+  const left = prize ? Math.max(0, prizeLimit(prize) - (used[prize.id] ?? 0)) : 0
+  const perRound = Math.min(step.batch ?? left, batchMax)
+  const others = prize ? otherSteps(prize.id) : []
   return (
-    <div className="relay-step-editor">
-      <RelayConfigFields value={step.relay ?? defaultRelayConfig(prizes, steps)} onChange={(relay) => onPatch({ relay })} prizeNote={prizeNote} />
-      <p className="gift-note">人數與份數是依目前的中獎記錄試算，實際以進入這個環節時為準。</p>
+    <div className="relay-step-editor draw-step-editor">
+      <label className="field">
+        <span>獎項</span>
+        <select value={step.prizeId ?? ''} onChange={(e) => onPatch({ prizeId: e.target.value || null })} aria-label="這個環節的獎項">
+          <option value="">選擇獎項</option>
+          {prizes.map((p) => <option key={p.id} value={p.id}>{p.name}（{prizeLimit(p)} 份）</option>)}
+        </select>
+      </label>
+      <div className="field">
+        <span>每輪人數</span>
+        <Switch checked={!step.batch} onChange={(on) => onPatch({ batch: on ? undefined : Math.max(1, Math.min(left, batchMax)) })} label="一次抽完" />
+      </div>
+      {!!step.batch && (
+        <label className="field">
+          <span>每輪抽幾位</span>
+          <NumberInput value={step.batch} min={1} max={batchMax} onChange={(batch) => onPatch({ batch })} ariaLabel="每輪抽幾位" />
+        </label>
+      )}
+      {prize && (
+        <p className="gift-note">
+          剩 {left} 份{left > 0 && perRound > 0 && `，${Math.ceil(left / perRound) > 1 ? `要按 ${Math.ceil(left / perRound)} 次開始才會抽完` : '按一次就抽完'}`}。
+          {!step.batch && left > batchMax && <span className="gift-warn"> 每輪上限是 {batchMax} 人，可到「抽獎規則」調高。</span>}
+          {others.length > 0 && <span className="gift-warn"> 第 {others.join('、')} 步也會抽這個獎項，先抽的會先用掉。</span>}
+        </p>
+      )}
     </div>
   )
 }
@@ -99,17 +157,7 @@ function StepThumb({ assetId, alt }: { assetId: string; alt: string }) {
     : <span className="flow-step-thumb flow-step-thumb-empty" aria-hidden />
 }
 
-/** 優先挑選尚未安排進流程的獎項（從三等獎往特等獎逆序，貼合年會開獎順序） */
-function pickNextSuggestedPrize(prizes: readonly Prize[], steps: readonly FlowStep[]): Prize | null {
-  if (!prizes.length) return null
-  const used = new Set(steps.flatMap((s) => (s.kind === 'relay' ? s.relay?.prizeIds ?? [] : s.kind === 'lottery' ? [s.prizeId] : [])))
-  for (let i = prizes.length - 1; i >= 0; i -= 1) {
-    if (!used.has(prizes[i].id)) return prizes[i]
-  }
-  return prizes[prizes.length - 1] ?? prizes[0]
-}
-
-type InlineInsertKind = 'lottery' | 'relay' | 'interlude' | 'pptx' | 'reuse'
+type InlineInsertKind = 'lottery' | 'interlude' | 'pptx' | 'reuse'
 
 export function FlowSection() {
   const prizes = useStore((s) => s.prizes)
@@ -140,7 +188,8 @@ export function FlowSection() {
 
   const [busy, setBusy] = useState(false)
   const [openPages, setOpenPages] = useState<string | null>(null)
-  const [openRelay, setOpenRelay] = useState<string | null>(null)
+  const [openDraw, setOpenDraw] = useState<string | null>(null)
+  const usedCounts = useUsedCounts()
   const relayView = useRelay((s) => s.view)
   const [showReuse, setShowReuse] = useState(false)
   const [reuseDeckId, setReuseDeckId] = useState('')
@@ -156,7 +205,9 @@ export function FlowSection() {
   const [insertPlacement, setInsertPlacement] = useState<'after' | 'before'>('after')
   const [insertKind, setInsertKind] = useState<InlineInsertKind>('lottery')
   const [insertPrizeId, setInsertPrizeId] = useState('')
-  const [insertTitle, setInsertTitle] = useState('抽獎環節')
+  const [insertTitle, setInsertTitle] = useState('')
+  /** 獎項已排在別的位置時：預設把它移過來；勾選後保留原位置，多抽一輪 */
+  const [insertExtra, setInsertExtra] = useState(false)
   const [insertDeckId, setInsertDeckId] = useState('')
   const [insertDeckPage, setInsertDeckPage] = useState(1)
 
@@ -169,7 +220,7 @@ export function FlowSection() {
   const append = (step: FlowStep) => {
     const current = useStore.getState().flow
     setFlow({ ...current, steps: [...current.steps, step] })
-    toast(`已加入「${step.title}」`)
+    toast(`已加入「${stepTitle(step, prizes)}」`)
   }
 
   /** 用最新的 store 資料改某一環節，避免連續操作時讀到上一次渲染的舊 flow */
@@ -204,7 +255,39 @@ export function FlowSection() {
 
   const patchStep = (id: string, patch: Partial<FlowStep>) => {
     patchStepState(id, patch)
-    if (id === flow.activeStepId && patch.prizeId) activateFlowStep(id, 0)
+    if (id === flow.activeStepId && (patch.prizeId || 'batch' in patch)) activateFlowStep(id, 0)
+  }
+
+  const changeMethod = (step: FlowStep, method: DrawMethod) => {
+    const current = useStore.getState().flow
+    setFlow(setDrawMethod(current, step.id, method, uid))
+    // 正在畫面上的環節改成接力時，重新進入一次才會換成接力畫面
+    if (step.id === current.activeStepId) void activate(step.id)
+  }
+
+  /** 所有抽獎環節一起切換：輪到之前要不要列在大螢幕 */
+  const showAll = (show: boolean) => {
+    const current = useStore.getState().flow
+    setFlow({ ...current, steps: current.steps.map((step) => (isDrawStep(step) ? { ...step, show } : step)) })
+    toast(show ? '大螢幕會列出所有獎項' : '大螢幕不預先顯示獎項，輪到時才出現')
+  }
+
+  const placePrize = (prize: Prize) => append(prizeStep(prize.id, uid()))
+
+  const drawSummary = (step: FlowStep) => {
+    const list = prizes.filter((p) => stepPrizeIds(step).includes(p.id))
+    if (!list.length) return '還沒選擇獎項'
+    const limit = list.reduce((sum, p) => sum + prizeLimit(p), 0)
+    const used = list.reduce((sum, p) => sum + (usedCounts[p.id] ?? 0), 0)
+    const parts = [list.map((p) => p.name).join('、'), used ? `已抽 ${used}/${limit}` : `${limit} 份`]
+    if (step.kind === 'relay') {
+      const started = relayView.sessions.find((x) => x.stepId === step.id)
+      parts.push(step.relay?.zone == null ? '不分區' : `限 ${zoneLabel(step.relay.zone)}`)
+      if (started) parts.push(relayStatus(started, relayView.session?.id === started.id))
+    } else {
+      parts.push(step.batch ? `每輪 ${step.batch} 位` : '一次抽完')
+    }
+    return parts.join(' · ')
   }
 
   const moveStep = (index: number, delta: -1 | 1) => {
@@ -220,12 +303,13 @@ export function FlowSection() {
       setInsertAnchorId(null)
       return
     }
-    const suggested = pickNextSuggestedPrize(prizes, useStore.getState().flow.steps)
+    const suggested = unplacedPrizes(useStore.getState().flow, prizes)[0]
     setInsertAnchorId(stepId)
     setInsertPlacement('after')
     setInsertKind('lottery')
     setInsertPrizeId(suggested?.id ?? '')
-    setInsertTitle(suggested ? `抽獎 · ${suggested.name}` : '抽獎環節')
+    setInsertTitle('')
+    setInsertExtra(false)
     setInsertDeckId(reusableDecks[0]?.id ?? '')
     setInsertDeckPage(1)
   }
@@ -233,11 +317,7 @@ export function FlowSection() {
   const switchInlineKind = (kind: InlineInsertKind) => {
     setInsertKind(kind)
     if (kind === 'lottery') {
-      const chosen = prizes.find((p) => p.id === insertPrizeId) ?? pickNextSuggestedPrize(prizes, useStore.getState().flow.steps)
-      setInsertPrizeId(chosen?.id ?? '')
-      setInsertTitle(chosen ? `抽獎 · ${chosen.name}` : '抽獎環節')
-    } else if (kind === 'relay') {
-      setInsertTitle(newRelayStep(prizes, useStore.getState().flow.steps).title)
+      setInsertTitle('')
     } else if (kind === 'interlude') {
       setInsertTitle('接下來更精彩')
     } else if (kind === 'reuse') {
@@ -266,18 +346,27 @@ export function FlowSection() {
     const cleanTitle = insertTitle.trim()
     let step: FlowStep
     if (insertKind === 'lottery') {
-      const chosen = prizes.find((p) => p.id === insertPrizeId) ?? null
-      step = newStep('lottery', cleanTitle || (chosen ? `抽獎 · ${chosen.name}` : '抽獎環節'), [], chosen?.id ?? null)
-    } else if (insertKind === 'relay') {
-      step = newRelayStep(prizes, useStore.getState().flow.steps, cleanTitle)
-      setOpenRelay(step.id)
+      const taken = insertExtra ? null : takePrizeStep(useStore.getState().flow, insertPrizeId || null)
+      if (taken) {
+        // 已經排在流程裡：整步移過來，保留原本的設定
+        const anchor = taken.flow.steps.findIndex((s) => s.id === flow.steps[anchorIndex].id)
+        if (anchor < 0) {
+          setInsertAnchorId(null)
+          return
+        }
+        setFlow(insertStepsAt(taken.flow, insertPlacement === 'before' ? anchor : anchor + 1, [taken.step]))
+        setInsertAnchorId(null)
+        toast(`已把「${stepTitle(taken.step, prizes)}」移到這裡`)
+        return
+      }
+      step = { ...prizeStep(insertPrizeId, uid()), prizeId: insertPrizeId || null, title: cleanTitle }
     } else {
       step = newStep('interlude', cleanTitle || '接下來更精彩')
     }
     const current = useStore.getState().flow
     setFlow(insertStepsAt(current, insertAt, [step]))
     setInsertAnchorId(null)
-    toast(`已插入「${step.title}」`)
+    toast(`已插入「${stepTitle(step, prizes)}」`)
   }
 
   const handleInlinePptxInsert = async (anchorIndex: number, file: File | undefined) => {
@@ -386,10 +475,9 @@ export function FlowSection() {
         setBusy(false)
       }
     } else if (draft.kind === 'lottery') {
-      inserted = newStep('lottery', draft.title, [], draft.prizeId)
-    } else if (draft.kind === 'relay') {
-      inserted = newRelayStep(prizes, useStore.getState().flow.steps, draft.title)
-      setOpenRelay(inserted.id)
+      const taken = takePrizeStep(useStore.getState().flow, draft.prizeId)
+      if (taken) setFlow(taken.flow)
+      inserted = taken?.step ?? { ...prizeStep(draft.prizeId ?? '', uid()), prizeId: draft.prizeId, title: draft.title }
     } else if (draft.kind === 'interlude') {
       inserted = newStep('interlude', draft.title)
     } else {
@@ -400,7 +488,7 @@ export function FlowSection() {
     const { flow: nextFlow, focusStepId } = insertStepInSlideStep(current, targetStepId, splitAtSelectedIndex, inserted, uid)
     setFlow(nextFlow)
     setOpenPages(focusStepId)
-    toast(`已插入「${inserted.title}」`)
+    toast(`已插入「${stepTitle(inserted, prizes)}」`)
   }
 
   /** 第二輪想用同一份 PPT 的另外幾頁：往已有環節裡追加，不再新建環節 */
@@ -472,13 +560,14 @@ export function FlowSection() {
     }
   }
 
+  const unplaced = unplacedPrizes(flow, prizes)
+
   const flowEditor = (
     <Section title="現場流程" sub="RUN OF SHOW">
       <p className="flow-help">
-        點選「＋ 匯入完整 PPT 流程」會自動把整份簡報切分成一張一張的獨立流程頁（帶縮圖），
-        點任意一行右側的「＋ 插入」即可在兩張 PPT 之間直接穿插抽獎、過場或另一份 PPT。
-        來自同一份 PPTX 的所有單頁始終共用同一個 PowerPoint 放映視窗：相鄰單頁自動連播並保留原檔案動畫與轉場，
-        進入中間抽獎時放映暫停留在後台、抽完切回下一頁直接續播，絕不重複開啟 PPT。
+        「獎項設定」裡的獎項會自動排在這裡，用 ↑ ↓ 調整順序，並選擇每個獎項的抽法。
+        要在 PPT 中間抽獎，點那一頁的「＋ 插入」選獎項，就會把它移到那裡。
+        匯入的 PPT 會切成一頁一步，共用同一個 PowerPoint 放映視窗，動畫照常播放；中間插入抽獎時會先收到後台，抽完再接著播。
       </p>
       <div className="flow-toolbar">
         <input ref={pptInput} type="file" accept=".pptx" hidden onChange={(e) => { void handlePptx(e.target.files?.[0]); e.target.value = '' }} />
@@ -493,22 +582,34 @@ export function FlowSection() {
           ＋ 沿用已匯入 PPT
         </button>
         <button type="button" className="btn btn-outline" disabled={busy} onClick={() => {
-          const suggested = pickNextSuggestedPrize(prizes, useStore.getState().flow.steps)
-          append(newStep('lottery', suggested ? `抽獎 · ${suggested.name}` : '抽獎環節', [], suggested?.id ?? null))
+          const prize = unplacedPrizes(useStore.getState().flow, prizes)[0]
+          if (prize) return placePrize(prize)
+          const step = { ...prizeStep('', uid()), prizeId: null }
+          append(step)
+          setOpenDraw(step.id)
+          toast('所有獎項都已排入，這一步是加抽的一輪，請選擇獎項')
         }}>
           ＋ 抽獎環節
-        </button>
-        <button type="button" className="btn btn-outline" disabled={busy} onClick={() => {
-          const step = newRelayStep(prizes, useStore.getState().flow.steps)
-          append(step)
-          setOpenRelay(step.id)
-        }}>
-          ＋ 接力抽獎
         </button>
         <button type="button" className="btn btn-outline" disabled={busy} onClick={() => append(newStep('interlude', '接下來更精彩'))}>
           ＋ 過場頁
         </button>
       </div>
+
+      <div className="flow-prize-bar">
+        <span>大螢幕的獎項清單</span>
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => showAll(true)}>全部顯示</button>
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => showAll(false)}>全部隱藏</button>
+        <small>隱藏的獎項仍會照流程抽，只是輪到時才出現在大螢幕。</small>
+      </div>
+      {unplaced.length > 0 && (
+        <div className="flow-prize-bar" role="status">
+          <span>尚未排入流程，今晚不會抽到</span>
+          {unplaced.map((prize) => (
+            <button key={prize.id} type="button" className="btn btn-outline btn-sm" onClick={() => placePrize(prize)}>＋ {prize.name}</button>
+          ))}
+        </div>
+      )}
 
       {showReuse && reuseDeck && (
         <form className="flow-reuse" onSubmit={(e) => { e.preventDefault(); reusePresentation() }}>
@@ -546,7 +647,7 @@ export function FlowSection() {
       )}
 
       {flow.steps.length === 0 ? (
-        <div className="flow-empty">還沒有安排流程。先點選「＋ 匯入完整 PPT 流程」，或新增抽獎環節。</div>
+        <div className="flow-empty">流程是空的。點上面的獎項把它排進來，或匯入 PPT。</div>
       ) : (
         <ol className="flow-list">
           {flow.steps.map((step, index) => {
@@ -563,13 +664,14 @@ export function FlowSection() {
                 <span className={`flow-kind kind-${step.kind === 'relay' ? 'lottery' : step.kind}`}>
                   {origPage ? `P${origPage}` : KIND_LABELS[step.kind]}
                 </span>
-                <div className="flow-fields">
+                <div className={`flow-fields${isDrawStep(step) ? ' is-draw' : ''}`}>
                   {isSingleSlide && (
                     <StepThumb assetId={step.slideAssetIds[0]} alt={step.title || `第 ${index + 1} 步`} />
                   )}
                   <input
                     aria-label={`第 ${index + 1} 步標題`}
                     value={step.title}
+                    placeholder={stepTitle({ ...step, title: '' }, prizes)}
                     maxLength={40}
                     onChange={(e) => patchStep(step.id, { title: e.target.value })}
                   />
@@ -629,22 +731,33 @@ export function FlowSection() {
                       )
                       : <small title="本環節混了多份來源或圖片頁，原生放映無法定位頁碼">多來源 · 靜態播放</small>
                   )}
-                  {step.kind === 'lottery' && (
-                    <select value={step.prizeId ?? ''} onChange={(e) => patchStep(step.id, { prizeId: e.target.value })} aria-label={`${step.title}的獎項`}>
-                      <option value="">選擇獎項</option>
-                      {prizes.map((prize) => <option key={prize.id} value={prize.id}>{prize.name}</option>)}
-                    </select>
-                  )}
-                  {step.kind === 'relay' && (() => {
-                    const started = relayView.sessions.find((x) => x.stepId === step.id)
+                  {isDrawStep(step) && (() => {
+                    const started = relayView.sessions.some((x) => x.stepId === step.id)
+                    const missing = !stepPrizeIds(step).length
                     return (
                       <>
-                        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={openRelay === step.id} onClick={() => setOpenRelay(openRelay === step.id ? null : step.id)}>
-                          {openRelay === step.id ? '收起設定' : '設定'}
+                        <select
+                          aria-label={`${stepTitle(step, prizes)}的抽法`}
+                          value={step.relay?.order ?? 'normal'}
+                          disabled={started || missing || cueBusy || (phase === 'rolling' && step.id === flow.activeStepId)}
+                          title={started ? '這場接力已經開始，要先在設定裡清除進度才能改抽法' : undefined}
+                          onChange={(e) => changeMethod(step, e.target.value as DrawMethod)}
+                        >
+                          {METHODS.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                        </select>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${step.show ? 'btn-outline' : 'btn-ghost'}`}
+                          aria-pressed={!!step.show}
+                          title={step.show ? '輪到之前就列在大螢幕的獎項清單' : '輪到時才出現在大螢幕'}
+                          onClick={() => patchStepState(step.id, { show: !step.show })}
+                        >
+                          {step.show ? '大螢幕：顯示' : '大螢幕：隱藏'}
                         </button>
-                        <small className={step.relay?.prizeIds.length ? 'relay-step-summary' : 'gift-warn'}>
-                          {relaySummary(step.relay, prizes)}{started && ` · ${relayStatus(started, relayView.session?.id === started.id)}`}
-                        </small>
+                        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={openDraw === step.id} onClick={() => setOpenDraw(openDraw === step.id ? null : step.id)}>
+                          {openDraw === step.id ? '收起' : '設定'}
+                        </button>
+                        <small className={missing ? 'gift-warn flow-draw-summary' : 'flow-draw-summary'}>{drawSummary(step)}</small>
                       </>
                     )
                   })()}
@@ -659,9 +772,9 @@ export function FlowSection() {
                     {isInsertOpen ? '收起' : '＋ 插入'}
                   </button>
                   <button type="button" className="btn btn-outline btn-sm" disabled={phase === 'rolling' || cueBusy || (step.kind === 'slides' && !step.slideAssetIds.length)} onClick={() => void activate(step.id, startIndexOf(step))}>投放</button>
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`上移${step.title}`} disabled={index === 0} onClick={() => moveStep(index, -1)}>↑</button>
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`下移${step.title}`} disabled={index === flow.steps.length - 1} onClick={() => moveStep(index, 1)}>↓</button>
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`刪除${step.title}`} disabled={cueBusy || (phase === 'rolling' && step.id === flow.activeStepId)} onClick={() => {
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`上移${stepTitle(step, prizes)}`} disabled={index === 0} onClick={() => moveStep(index, -1)}>↑</button>
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`下移${stepTitle(step, prizes)}`} disabled={index === flow.steps.length - 1} onClick={() => moveStep(index, 1)}>↓</button>
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`刪除${stepTitle(step, prizes)}`} disabled={cueBusy || (phase === 'rolling' && step.id === flow.activeStepId)} onClick={() => {
                     const deck = nativeDeckOf(step) ?? step.pptxAssetId
                     if (step.id === flow.activeStepId && deck && step.nativePlayback) {
                       void controlPresentation('pause', deck).catch(() => {})
@@ -701,7 +814,6 @@ export function FlowSection() {
                     </div>
                     <div className="flow-reuse-modes" role="group" aria-label="插入流程型別">
                       <button type="button" className={`chip${insertKind === 'lottery' ? ' on' : ''}`} aria-pressed={insertKind === 'lottery'} onClick={() => switchInlineKind('lottery')}>抽獎環節</button>
-                      <button type="button" className={`chip${insertKind === 'relay' ? ' on' : ''}`} aria-pressed={insertKind === 'relay'} onClick={() => switchInlineKind('relay')}>接力抽獎</button>
                       <button type="button" className={`chip${insertKind === 'interlude' ? ' on' : ''}`} aria-pressed={insertKind === 'interlude'} onClick={() => switchInlineKind('interlude')}>過場頁</button>
                       <button type="button" className={`chip${insertKind === 'pptx' ? ' on' : ''}`} aria-pressed={insertKind === 'pptx'} onClick={() => switchInlineKind('pptx')}>匯入新 PPT</button>
                       {reusableDecks.length > 0 && (
@@ -717,13 +829,19 @@ export function FlowSection() {
                           onChange={(e) => {
                             const nextId = e.target.value
                             setInsertPrizeId(nextId)
-                            const prize = prizes.find((p) => p.id === nextId)
-                            if (prize) setInsertTitle(`抽獎 · ${prize.name}`)
                           }}
                         >
                           <option value="">暫不指定</option>
-                          {prizes.map((prize) => <option key={prize.id} value={prize.id}>{prize.name}（{prize.maxDraw} 名）</option>)}
+                          {prizes.map((prize) => {
+                            const at = flow.steps.findIndex((s) => s.id === stepOfPrize(flow, prize.id)?.id)
+                            return <option key={prize.id} value={prize.id}>{prize.name}（{prizeLimit(prize)} 份{at >= 0 ? `，目前在第 ${at + 1} 步` : ''}）</option>
+                          })}
                         </select>
+                      </label>
+                    )}
+                    {insertKind === 'lottery' && insertPrizeId && stepOfPrize(flow, insertPrizeId) && (
+                      <label className="flow-mode">
+                        <input type="checkbox" checked={insertExtra} onChange={(e) => setInsertExtra(e.target.checked)} /> 保留原位置，這裡再抽一輪
                       </label>
                     )}
                     {insertKind === 'reuse' && insertDeck && (
@@ -753,7 +871,7 @@ export function FlowSection() {
                         </label>
                       </>
                     )}
-                    {(insertKind === 'lottery' || insertKind === 'relay' || insertKind === 'interlude') && (
+                    {insertKind === 'interlude' && (
                       <label>標題
                         <input
                           className="flow-insert-title"
@@ -771,8 +889,13 @@ export function FlowSection() {
                   </form>
                 )}
 
-                {step.kind === 'relay' && openRelay === step.id && (
-                  <RelayStepEditor step={step} steps={flow.steps} onPatch={(patch) => patchStepState(step.id, patch)} />
+                {isDrawStep(step) && openDraw === step.id && (
+                  <DrawStepEditor
+                    step={step}
+                    steps={flow.steps}
+                    onPatch={(patch) => patchStep(step.id, patch)}
+                    onRelay={(relay) => setFlow(setRelayConfig(useStore.getState().flow, step.id, relay, uid))}
+                  />
                 )}
 
                 {step.kind === 'slides' && !isSingleSlide && openPages === step.id && (
@@ -821,7 +944,7 @@ export function FlowSection() {
         <div className="flow-live">
           <div>
             <small>目前大螢幕</small>
-            <strong>{active ? active.title : '原抽獎大螢幕'}</strong>
+            <strong>{active ? stepTitle(active, prizes) : '抽獎大螢幕'}</strong>
             <span>
               {active?.kind === 'slides'
                 ? `${active.nativePlayback ? `原 PPT 第 ${nativePageOf(active, flow.slideIndex)} 頁` : ''}${active.slideAssetIds.length > 1 ? `${active.nativePlayback ? ' · ' : ''}${activeIndex < 0 ? '整份 PPT' : '本環節'} ${flow.slideIndex + 1} / ${active.slideAssetIds.length} 頁` : (active.nativePlayback ? '' : '單頁圖片')}${nativeRunning && nativeClick?.count ? ` · 動畫 ${nativeClick.index}/${nativeClick.count}` : ''}`

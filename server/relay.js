@@ -325,7 +325,9 @@ function enter(data, state, stepId) {
   const kept = shelve(session, saved)
   const found = kept.find((s) => s.stepId === stepId)
   if (found) return { session: restore(found, data), saved: kept.filter((s) => s !== found) }
-  const title = step.title?.trim() || '接力抽獎'
+  // 環節沒有另外取名時，用獎項名稱當場次名稱
+  const names = data.prizes.filter((p) => step.relay?.prizeIds?.includes(p.id)).map((p) => p.name).join('、')
+  const title = step.title?.trim() || names || '接力抽獎'
   try {
     return { session: open(data, step.relay ?? {}, { stepId, title }), saved: kept }
   } catch (error) {

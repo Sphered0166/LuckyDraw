@@ -26,12 +26,15 @@ export function RelayConfigFields({
   onChange,
   onPlan,
   prizeNote,
+  inFlow = false,
 }: {
   value: RelayConfig
   onChange: (value: RelayConfig) => void
   onPlan?: (plan: RelayPlan | null) => void
   /** 某個獎項需要特別提醒的事，例如同時排在其他環節 */
   prizeNote?: (prizeId: string) => string
+  /** 流程環節：出場順序由「抽法」選單決定，這裡不重複顯示 */
+  inFlow?: boolean
 }) {
   const people = useStore((s) => s.people)
   const prizes = useStore((s) => s.prizes)
@@ -57,7 +60,7 @@ export function RelayConfigFields({
 
   return (
     <>
-      <div className="field">
+      {!inFlow && <div className="field">
         <span>出場順序</span>
         <div className="relay-orders">
           {ORDERS.map((o) => (
@@ -67,7 +70,7 @@ export function RelayConfigFields({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
       <Field label="參加的分區">
         <select aria-label="參加的分區" value={zone ?? ALL} onChange={(e) => onChange({ ...value, zone: e.target.value === ALL ? null : e.target.value })} style={{ maxWidth: 320 }}>
           <option value={ALL}>不分區（全部的人）</option>
@@ -95,7 +98,7 @@ export function RelayConfigFields({
           })}
         </div>
         <span className="hint">
-          勾選的獎品會混在一起抽，每一份機會相同，份數多的比較容易抽到。特等獎、一等獎預設不勾。
+          勾選的獎品會混在一起抽，每一份機會相同，份數多的比較容易抽到。{inFlow ? '勾選其他獎項會把它併進這一場，原本單獨的環節會移除；取消勾選就會恢復。' : '特等獎、一等獎預設不勾。'}
         </span>
       </div>
       {plan && (

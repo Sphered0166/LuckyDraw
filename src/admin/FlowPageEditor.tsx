@@ -12,7 +12,6 @@ function Thumb({ id, alt }: { id: string; alt: string }) {
 
 export type InsertFlowDraft =
   | { kind: 'lottery'; title: string; prizeId: string | null }
-  | { kind: 'relay'; title: string }
   | { kind: 'interlude'; title: string }
   | { kind: 'slides'; title: string }
   | { kind: 'pptx'; file: File }
@@ -76,7 +75,7 @@ export function FlowPageEditor({
   const [insertPos, setInsertPos] = useState(() => (step.slideAssetIds.length > 0 ? 1 : 0))
   const [insertKind, setInsertKind] = useState<InsertKind>('lottery')
   const [insertPrizeId, setInsertPrizeId] = useState(() => prizes[0]?.id ?? '')
-  const [insertTitle, setInsertTitle] = useState(() => prizes[0]?.name ? `抽獎 · ${prizes[0].name}` : '抽獎環節')
+  const [insertTitle, setInsertTitle] = useState('')
 
   const pptInput = useRef<HTMLInputElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
@@ -159,9 +158,7 @@ export function FlowPageEditor({
     if (kind === 'lottery') {
       const chosen = prizes.find((p) => p.id === insertPrizeId) ?? prizes[0]
       setInsertPrizeId(chosen?.id ?? '')
-      setInsertTitle(chosen ? `抽獎 · ${chosen.name}` : '抽獎環節')
-    } else if (kind === 'relay') {
-      setInsertTitle('接力抽獎')
+      setInsertTitle('')
     } else if (kind === 'interlude') {
       setInsertTitle('接下來更精彩')
     } else if (kind === 'slides') {
@@ -197,11 +194,9 @@ export function FlowPageEditor({
       const chosen = prizes.find((p) => p.id === insertPrizeId) ?? null
       void onInsertFlow(clampedPos, {
         kind: 'lottery',
-        title: cleanTitle || (chosen ? `抽獎 · ${chosen.name}` : '抽獎環節'),
+        title: cleanTitle,
         prizeId: chosen?.id ?? null,
       })
-    } else if (insertKind === 'relay') {
-      void onInsertFlow(clampedPos, { kind: 'relay', title: cleanTitle || '接力抽獎' })
     } else if (insertKind === 'interlude') {
       void onInsertFlow(clampedPos, {
         kind: 'interlude',
@@ -275,7 +270,6 @@ export function FlowPageEditor({
               </label>
               <div className="flow-reuse-modes" role="group" aria-label="插入的流程型別">
                 <button type="button" className={`chip${insertKind === 'lottery' ? ' on' : ''}`} aria-pressed={insertKind === 'lottery'} onClick={() => switchInsertKind('lottery')}>抽獎環節</button>
-                <button type="button" className={`chip${insertKind === 'relay' ? ' on' : ''}`} aria-pressed={insertKind === 'relay'} onClick={() => switchInsertKind('relay')}>接力抽獎</button>
                 <button type="button" className={`chip${insertKind === 'interlude' ? ' on' : ''}`} aria-pressed={insertKind === 'interlude'} onClick={() => switchInsertKind('interlude')}>過場頁</button>
                 <button type="button" className={`chip${insertKind === 'pptx' ? ' on' : ''}`} aria-pressed={insertKind === 'pptx'} onClick={() => switchInsertKind('pptx')}>匯入新 PPT</button>
                 <button type="button" className={`chip${insertKind === 'slides' ? ' on' : ''}`} aria-pressed={insertKind === 'slides'} onClick={() => switchInsertKind('slides')}>空白 PPT</button>
@@ -289,8 +283,6 @@ export function FlowPageEditor({
                     onChange={(e) => {
                       const nextId = e.target.value
                       setInsertPrizeId(nextId)
-                      const prize = prizes.find((p) => p.id === nextId)
-                      if (prize) setInsertTitle(`抽獎 · ${prize.name}`)
                     }}
                   >
                     <option value="">暫不指定</option>
@@ -298,7 +290,7 @@ export function FlowPageEditor({
                   </select>
                 </label>
               )}
-              {insertKind !== 'pptx' && (
+              {insertKind !== 'pptx' && insertKind !== 'lottery' && (
                 <label>標題
                   <input
                     className="flow-insert-title"

@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
-import { relayAllowsDraw } from '../store/relay'
+import { RelayButton } from '../components/RelayButton'
+import { useRelaySession } from '../store/relay'
+import { prepareDraw } from '../lib/flowCue'
 import { reloadFromSource, useStorage } from '../lib/persist'
 import { setDisplayTarget } from '../lib/api'
-import { usePool, useEffectiveBatch, useUsedCounts, useCurrentPrize } from '../hooks/useLottery'
+import { useDrawItems, usePool, useEffectiveBatch, useUsedCounts, useCurrentPrize } from '../hooks/useLottery'
 import { analyzeDeptDrawStrategy, isBoostEligiblePrize, isUniqueDeptPrize } from '../lib/draw'
 import { eligiblePeople, zoneLabel } from '../lib/zones'
 import { giftLabel, winnerOf, winnerText } from '../lib/gifts'
@@ -26,8 +28,8 @@ export function ConsoleSection() {
   const syncBatchToPrize = useStore((s) => s.syncBatchToPrize)
   const draw = useStore((s) => s.draw)
   const records = useStore((s) => s.records)
-  const selectedPrizeId = useStore((s) => s.selectedPrizeId)
-  const setSelectedPrize = useStore((s) => s.setSelectedPrize)
+  const items = useDrawItems()
+  const relay = useRelaySession()
 
   const prize = useCurrentPrize()
   const pool = usePool(prize)
@@ -95,7 +97,7 @@ export function ConsoleSection() {
     if (preparingDraw.current) return
     preparingDraw.current = true
     try {
-      if (!(await relayAllowsDraw())) return
+      if (!(await prepareDraw())) return
       // 先存好並取得最新名單與記錄，避免用過期資料抽到已中獎的人
       await reloadFromSource()
       if (storageMode === 'json') await setDisplayTarget('stage')
@@ -118,6 +120,20 @@ export function ConsoleSection() {
 
   return (
     <>
+      {relay ? (
+      <div className="console-stage">
+        <div className="live-badge">
+          <i className="pulse" />接力抽獎
+          <span style={{ color: 'var(--muted-dim)', letterSpacing: 0 }}>· 大螢幕{stageOnline ? '已連線' : '未連線'}</span>
+        </div>
+        <h2 style={{ fontSize: 22, marginBottom: 6 }}>{relay.title}</h2>
+        <div className="console-actions">
+          <span style={{ fontSize: 13, color: 'var(--muted)' }}>已抽 {relay.done} 人 · 剩 {relay.giftsLeft} 份獎品</span>
+          <Link className="btn btn-ghost btn-sm" to="/admin/relay" style={{ marginLeft: 'auto' }}>跳過 / 放回</Link>
+          {relay.step !== 'finished' && <RelayButton className="btn btn-primary" rollingClass="btn-danger" />}
+        </div>
+      </div>
+      ) : (
       <div className={`console-stage${rolling ? ' is-rolling' : ''}`}>
         <div className="live-badge">
           <i className="pulse" />
@@ -211,36 +227,29 @@ export function ConsoleSection() {
           </div>
         )}
       </div>
+      )}
 
-      <Section title="獎項切換" sub="本輪抽哪個獎，大螢幕會同步醒目顯示">
+      <Section title="獎項切換" sub="順序與抽法依流程編排，點選後大螢幕會切到該環節">
         <div className="row">
-          {prizes.map((p) => (
+          {items.map((item) => (
             <button
-              key={p.id}
+              key={item.key}
               type="button"
-              className={`btn ${p.id === selectedPrizeId ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => {
-                /*
-                  揭曉態下大螢幕的醒目顯示與中央顯示跟的是「上一輪抽的獎項」，
-                  只改 selectedPrizeId 大螢幕看不出變化（人數會變、獎項名不動）。
-                  所以揭曉後切獎項都先讓會話回到待機。
-                */
-                if (phase === 'done') resetLive()
-                setSelectedPrize(p.id)
-              }}
+              className={`btn ${item.active ? 'btn-primary' : 'btn-outline'}`}
+              onClick={() => void item.select()}
               disabled={rolling}
             >
-              {p.name}
+              {item.title}
               <span style={{ opacity: 0.65, fontSize: 12, fontWeight: 400 }}>
-                {usedCounts[p.id] ?? 0}/{prizeLimit(p)}
+                {item.used}/{item.limit}{item.step?.kind === 'relay' && ' · 接力'}{!item.step && ' · 未排入流程'}
               </span>
             </button>
           ))}
         </div>
-        <p className="hint" style={{ fontSize: 12, color: 'var(--muted-dim)', marginTop: 12 }}>
+        {!relay && <p className="hint" style={{ fontSize: 12, color: 'var(--muted-dim)', marginTop: 12 }}>
           「{prize.name}」目前有 <b style={{ color: 'var(--gold)' }}>{pool.length}</b> 人可參與；已產生{' '}
           {records.length} 條中獎記錄。
-        </p>
+        </p>}
       </Section>
 
       <Section

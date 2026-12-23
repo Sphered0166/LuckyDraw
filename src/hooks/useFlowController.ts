@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useStorage } from '../lib/persist'
-import { controlPresentation, patchState, setDisplayTarget } from '../lib/api'
+import { controlPresentation } from '../lib/api'
+import { recoverDisplay, runCue, syncFlow } from '../lib/flowCue'
 import {
   activeFlowStep,
   adjacentFlowPosition,
@@ -14,7 +15,6 @@ import {
   startIndexOf,
 } from '../lib/flow'
 import { toastError } from '../components/Toast'
-import { relaySwitch } from '../store/relay'
 import type { FlowDeck } from '../store/types'
 
 /**
@@ -26,7 +26,6 @@ export function useFlowController() {
   const activateFlowStep = useStore((s) => s.activateFlowStep)
   const storageMode = useStorage((s) => s.mode)
   const phase = useLive((s) => s.snapshot.phase)
-  const resetLive = useLive((s) => s.resetLive)
 
   const [cueBusy, setCueBusy] = useState(false)
   const [nativeRunning, setNativeRunning] = useState(false)
@@ -38,15 +37,6 @@ export function useFlowController() {
   const reusableDecks = (flow.decks ?? []).filter((deck) => deck.pages.length > 0)
   const nativeDeck = active ? nativeDeckOf(active) : null
 
-  const syncCue = async () => {
-    if (storageMode !== 'json') return
-    const state = useStore.getState()
-    const saved = await patchState({
-      settings: { flow: state.flow, selectedPrizeId: state.selectedPrizeId, batch: state.batch },
-    })
-    if (!saved) throw new Error('大螢幕同步失敗，請檢查本地服務')
-  }
-
   const activate = async (id: string | null, slideIndex = 0) => {
     if (phase === 'rolling') {
       toastError('請先停止目前抽獎，再切換流程')
@@ -56,41 +46,15 @@ export function useFlowController() {
     commandBusy.current = true
     setCueBusy(true)
     try {
-      const currentFlow = useStore.getState().flow
-      const before = activeFlowStep(currentFlow)
-      const next = activeFlowStep({ ...currentFlow, activeStepId: id })
-      // 環節可能只取了 deck 裡的幾頁，原生放映要按「原始頁碼」跳，不能按本環節的第幾屏
-      const beforeDeck = before?.nativePlayback ? nativeDeckOf(before) : null
-      const nextDeck = next?.nativePlayback ? nativeDeckOf(next) : null
-      if (storageMode === 'json') {
-        if (!(await relaySwitch(next))) return
-      } else if (next?.kind === 'relay') {
-        throw new Error('接力抽獎需要連線到本機服務，請用桌面版開啟')
-      }
-      if (phase === 'done') resetLive()
-      activateFlowStep(id, slideIndex)
-      await syncCue()
-      if (beforeDeck && beforeDeck !== nextDeck && storageMode === 'json') {
-        // 抽獎/過場只收起放映，保留已開啟的 PPT，回來時沿用原視窗。
-        await controlPresentation('pause', beforeDeck)
-        setNativeRunning(false)
-        setNativeClick(null)
-      }
-      if (next && nextDeck && storageMode === 'json') {
-        // start 在已有放映上僅跳頁；判斷檔案來源，不再按環節 ID 關閉重開。
-        const status = await controlPresentation('start', nextDeck, nativePageOf(next, slideIndex))
-        setNativeRunning(status.running)
-        setNativeClick({ index: status.clickIndex ?? 0, count: status.clickCount ?? 0 })
-      } else if (storageMode === 'json') {
-        await setDisplayTarget(next?.kind === 'slides' || next?.kind === 'interlude' ? 'slides' : 'stage')
+      const result = await runCue(id, slideIndex)
+      if (result && result.running !== null) {
+        setNativeRunning(result.running)
+        setNativeClick(result.click)
       }
     } catch (error) {
       setNativeRunning(false)
       setNativeClick(null)
-      const fallback = activeFlowStep(useStore.getState().flow)
-      if (storageMode === 'json' && (fallback?.kind === 'slides' || fallback?.kind === 'interlude')) {
-        await setDisplayTarget('slides').catch(() => {})
-      }
+      await recoverDisplay()
       toastError(error instanceof Error ? error.message : 'PPT 放映操作失敗，請在流程編排檢查放映狀態')
     } finally {
       commandBusy.current = false
@@ -140,7 +104,7 @@ export function useFlowController() {
                 const targetPage = nativePageOf(next, targetSlideIndex)
                 status = await controlPresentation('goto', deck, targetPage)
                 activateFlowStep(next.id, targetSlideIndex)
-                await syncCue()
+                await syncFlow()
                 if (status.running) {
                   setNativeRunning(true)
                   setNativeClick({ index: status.clickIndex ?? 0, count: status.clickCount ?? 0 })
@@ -170,7 +134,7 @@ export function useFlowController() {
             const mapped = selectionIndexOfDeckPage(step, status.slide)
             if (mapped >= 0 && mapped !== flow.slideIndex) {
               activateFlowStep(step.id, mapped)
-              await syncCue()
+              await syncFlow()
             }
           }
         } else {
@@ -259,6 +223,5 @@ export function useFlowController() {
     changeStep,
     turnSlide,
     playDeckPage,
-    syncCue,
   }
 }
