@@ -1,0 +1,538 @@
+/* ==================================================================
+   手機遙控端：深紫幕布 + 香檳金，單手大觸控區版面
+   ================================================================== */
+
+.remote-page {
+  min-height: 100%;
+  background:
+    radial-gradient(circle at 50% -10%, #4e2a6f55 0%, transparent 55%),
+    var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.remote-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) 16px 12px;
+  background: #131024ee;
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-brand-icon {
+  color: var(--gold);
+  font-size: 18px;
+}
+
+.remote-brand strong {
+  display: block;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: var(--gold-soft);
+}
+
+.remote-brand small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.remote-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.remote-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--line-strong);
+  background: #ffffff08;
+  color: var(--muted);
+}
+
+.remote-pill.online {
+  border-color: #6bd89c55;
+  background: #2bb56d22;
+  color: #a9f0c8;
+}
+
+.remote-pill.rolling {
+  border-color: var(--gold-line);
+  background: #c9a35d28;
+  color: var(--gold-soft);
+}
+
+.remote-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-dim);
+}
+
+.remote-pill.online .remote-dot {
+  background: #5ce09a;
+  box-shadow: 0 0 8px #5ce09a;
+}
+
+.remote-pill.rolling .remote-dot {
+  background: var(--gold);
+  box-shadow: 0 0 8px var(--gold);
+}
+
+.remote-tabs {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr 0.8fr;
+  gap: 8px;
+  padding: 10px 16px 0;
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.remote-tab {
+  min-height: 44px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: #ffffff06;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.remote-tab.active {
+  border-color: var(--gold-line);
+  background: linear-gradient(135deg, #c9a35d33, #f3d9a51a);
+  color: var(--gold-soft);
+  box-shadow: var(--shadow-gold);
+}
+
+.remote-body {
+  flex: 1;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 12px 16px max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.remote-card {
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.remote-card.highlight {
+  border-color: var(--gold-line);
+  background: linear-gradient(180deg, #211a3a 0%, #17142a 100%);
+}
+
+.remote-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-card-head h2 {
+  font-size: 14px;
+  color: var(--gold);
+  letter-spacing: 0.04em;
+}
+
+.remote-card-head small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-now-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-now-title {
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.remote-now-sub {
+  font-size: 13px;
+  color: var(--gold-soft);
+}
+
+.remote-cta {
+  width: 100%;
+  min-height: 60px;
+  border-radius: 14px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.remote-cta-start {
+  background: linear-gradient(135deg, #f3d9a5 0%, #c9a35d 100%);
+  color: #1c1226;
+  box-shadow: 0 8px 24px #c9a35d44;
+}
+
+.remote-cta-stop {
+  background: linear-gradient(135deg, #e04d6c 0%, #a52445 100%);
+  color: #fff;
+  box-shadow: 0 8px 24px #e04d6c44;
+}
+
+.remote-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.remote-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.remote-big-btn {
+  min-height: 58px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: #ffffff0a;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.remote-big-btn.primary {
+  border-color: var(--gold-line);
+  background: linear-gradient(135deg, #c9a35d44, #f3d9a522);
+  color: var(--gold-soft);
+}
+
+.remote-big-btn small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.remote-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: #ffffff06;
+  border: 1px solid var(--line);
+}
+
+.remote-stepper-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.remote-stepper-controls button {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: #ffffff0a;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.remote-stepper-controls strong {
+  min-width: 34px;
+  text-align: center;
+  font-size: 19px;
+  color: var(--gold);
+}
+
+.remote-prize-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.remote-prize-btn {
+  min-height: 56px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: #ffffff06;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+
+.remote-prize-btn.active {
+  border-color: var(--gold);
+  background: #c9a35d28;
+}
+
+.remote-prize-btn strong {
+  font-size: 14px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-prize-btn.active strong {
+  color: var(--gold-soft);
+}
+
+.remote-prize-btn span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-winners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-winner-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #c9a35d24;
+  border: 1px solid var(--gold-line);
+  color: var(--gold-soft);
+  font-size: 13px;
+}
+
+.remote-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: #ffffff05;
+}
+
+.remote-step-item.active {
+  border-color: var(--gold);
+  background: #c9a35d20;
+}
+
+.remote-step-index {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 22px;
+}
+
+.remote-step-kind {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--gold-soft);
+  flex-shrink: 0;
+}
+
+.remote-step-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-step-main strong {
+  display: block;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-step-main small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.remote-select-row select {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: #100e1f;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.remote-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.remote-auth-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+.remote-auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--panel-solid);
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-lg);
+  padding: 24px 20px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+}
+
+.remote-auth-card h1 {
+  font-size: 20px;
+  color: var(--gold-soft);
+}
+
+.remote-auth-card p {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.remote-token-input {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: #100e1f;
+  color: var(--gold-soft);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.remote-error {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger);
+  color: var(--danger-text);
+  font-size: 13px;
+}
+
+/* 管理端裡的手機遙控 QR Code 卡片 */
+.remote-qr-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.remote-qr-frame {
+  background: #fff;
+  padding: 12px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 24px #00000044;
+}
+
+.remote-qr-meta {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-code-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--gold-line);
+  background: #c9a35d18;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--gold-soft);
+}
+
+.remote-device-id {
+  color: var(--gold-soft);
+  letter-spacing: 1px;
+}

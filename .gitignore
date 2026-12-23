@@ -1,0 +1,12 @@
+node_modules/
+dist/
+site-dist/
+release/
+release2/
+data/
+shots/
+.idea/
+.workbuddy/
+.env
+.env.*
+*.log

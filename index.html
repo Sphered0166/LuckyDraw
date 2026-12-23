@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#100e1f" />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="icon" href="./favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <title>星耀之夜 · 年會抽獎</title>
+    <style>
+      /* 首頁佔位：等資料裝載完再交給 React，避免白畫面或閃一下示範資料 */
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #100e1f;
+      }
+      .boot {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        color: #a7a1ba;
+        font: 13px/1.6 'Microsoft JhengHei', 'PingFang TC', 'Microsoft YaHei', system-ui, sans-serif;
+        letter-spacing: 3px;
+      }
+      .boot span {
+        font-size: 34px;
+        color: #f3d9a5;
+        animation: boot-pulse 1.4s ease-in-out infinite;
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 0.35;
+          transform: scale(0.92);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot"><span>✦</span>正在裝載資料…</div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

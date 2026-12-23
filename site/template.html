@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>星耀之夜 · 年會抽獎系統 — 官方下載與引導站</title>
+  <meta name="description" content="星耀之夜年會抽獎系統官方下載站。支援全螢幕自適應中獎名單、特/一等獎1080p60全螢幕動效、規模自適應公平演算法、PPT原生放映流程編排、手機掃碼遙控與國內直連自動更新。" />
+  <link rel="icon" type="image/png" href="./favicon.png" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./assets/site.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+  <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">✦</span>
+        <span class="brand-text">
+          <strong>星耀之夜</strong>
+          <small>LUCKY NIGHT</small>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="主導航">
+        <a href="#features">核心特性</a>
+        <a href="#fairness">公平演算法</a>
+        <a href="#guide">安裝與驗證</a>
+        <a href="#release-notes">更新日誌</a>
+        <a href="{{GITHUB_REPO_URL}}" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+      <a class="btn btn-gold btn-sm" data-download-primary href="{{DOWNLOAD_URL}}">
+        ↓ 下載 v<span data-field="version">{{VERSION}}</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 首頁 Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-pill">
+            <span class="dot"></span>
+            <span>最新版本 <strong>v<span data-field="version">{{VERSION}}</span></strong></span>
+            <span class="sep">·</span>
+            <span>Windows 10 / 11 64 位</span>
+            <span class="sep">·</span>
+            <span>國內直連高速更新</span>
+          </div>
+
+          <h1>
+            星耀之夜
+            <span class="gold-text">年會抽獎系統</span>
+          </h1>
+
+          <p class="hero-lead">
+            專為“台上投大螢幕、台下控流程”的年會與盛典打造。全螢幕 2D 自適應中獎名單、特/一等獎 1080p60 儀式動效、PPT 原生放映編排、手機掃碼遙控與離線本機資料儲存，開箱即用。
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-gold btn-lg" data-download-primary href="{{DOWNLOAD_URL}}">
+              <span class="btn-icon">⬇</span>
+              <span>
+                <strong>高速下載 Windows 安裝檔</strong>
+                <small>
+                  <span data-field="installerName">{{INSTALLER_NAME}}</span>
+                  · <span data-field="sizeText">{{SIZE_TEXT}}</span>
+                </small>
+              </span>
+            </a>
+
+            <div class="hero-sub-actions">
+              <a class="btn btn-outline" data-download-github href="{{GITHUB_RELEASE_URL}}" target="_blank" rel="noreferrer">
+                ↗ GitHub Releases 備用下載
+              </a>
+              <a class="btn btn-ghost" href="#release-notes">
+                檢視 v<span data-field="version">{{VERSION}}</span> 更新內容
+              </a>
+            </div>
+          </div>
+
+          <div class="checksum-bar">
+            <div class="checksum-meta">
+              <span class="checksum-label">發布時間</span>
+              <strong data-field="releaseDateText">{{RELEASE_DATE_TEXT}}</strong>
+              <span class="sep">·</span>
+              <span class="checksum-label">SHA256</span>
+              <code id="sha256-preview" data-field="sha256Short" title="{{SHA256}}">{{SHA256_SHORT}}</code>
+            </div>
+            <div class="checksum-ops">
+              <button type="button" class="chip-btn" id="copy-sha256" data-sha256="{{SHA256}}">複製 SHA256</button>
+              <button type="button" class="chip-btn" id="copy-ps-cmd" data-installer="{{INSTALLER_NAME}}">複製驗證命令</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 互動式大螢幕模擬視窗 -->
+        <div class="hero-preview" aria-label="抽獎大螢幕效果預覽">
+          <div class="stage-frame">
+            <div class="stage-bar">
+              <span class="stage-dots"><i></i><i></i><i></i></span>
+              <span class="stage-title">星耀之夜 · 抽獎大螢幕預覽（1080p 全螢幕模式）</span>
+              <span class="stage-badge">60 FPS</span>
+            </div>
+            <div class="stage-screen">
+              <div class="stage-head">
+                <span class="stage-eyebrow">★ 2026 ANNUAL GALA ★</span>
+                <h2 id="demo-prize">一等獎 · 旗艦年度大獎（5 名）</h2>
+              </div>
+              <div class="stage-winners" id="demo-winners">
+                <div class="winner-card"><div class="avatar">林</div><strong>林知夏</strong><span>產品設計部</span></div>
+                <div class="winner-card"><div class="avatar">陳</div><strong>陳景行</strong><span>前端架構組</span></div>
+                <div class="winner-card"><div class="avatar">周</div><strong>周明遠</strong><span>研發效能科</span></div>
+                <div class="winner-card"><div class="avatar">蘇</div><strong>蘇清顏</strong><span>品牌市場部</span></div>
+                <div class="winner-card"><div class="avatar">顧</div><strong>顧星河</strong><span>智慧演算法組</span></div>
+              </div>
+              <div class="stage-foot">
+                <span id="demo-hint">按 Space 開抽 · 2D 自適應居中滿版展示</span>
+                <button type="button" class="btn btn-gold btn-xs" id="demo-roll-btn">✦ 模擬抽一輪</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 核心亮點 -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">CORE FEATURES</span>
+          <h2>為正式年會大螢幕而生的六大核心能力</h2>
+          <p>無需公網伺服器、不上傳名單資料，一台 Windows 電腦即可撐起百人至數千人盛典現場。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="card">
+            <div class="card-icon">⛶</div>
+            <h3>純淨全螢幕 2D 自適應名單</h3>
+            <p>揭曉瞬間自動切換無干擾全螢幕名單，根據螢幕寬高與中獎人數即時求解最優行列數；告別孤兒尾行，百人同抽自動均衡分頁。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">✦</div>
+            <h3>特/一等獎 1080p60 全螢幕動效</h3>
+            <p>按下空格即進入開場片頭影片 → 滿版動態滾動 → 原地無縫加冕與禮炮煙花，單路影片零卡頓，支援自訂影片與全螢幕禮炮點選互動。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">⚖</div>
+            <h3>規模自適應公平抽獎演算法</h3>
+            <p>基於密碼學安全隨機源 <code>crypto.getRandomValues</code>，支援小部門自動合併保底、一至四等獎平滑反比提權與同獎不重部門，特等獎絕對純隨機。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">▦</div>
+            <h3>PPT 原生放映與流程編排</h3>
+            <p>將 PPT、抽獎與過場頁編排為順序演出流程，直調本機 PowerPoint 完整保留動畫、轉場與影片，翻頁器即可順暢推進全場。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">◉</div>
+            <h3>手機掃碼無線遙控</h3>
+            <p>區域網路手機掃碼配對（含獨立配對碼鑑權），主持人在台上即可遠端切獎、開始/停止抽獎、翻頁 PPT 與控制背景音樂。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">↻</div>
+            <h3>國內高速增量自動更新</h3>
+            <p>直連 <code>price.likeasuka.icu</code> 更新源，支援 <code>.blockmap</code> 差分下載與 SHA512 驗證；預設靜默檢查絕不打擾大螢幕，退出或重啟一鍵升級。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 公平性與效能亮點 -->
+    <section id="fairness" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">VERIFIED FAIRNESS</span>
+          <h2>公開透明的多規模實測資料</h2>
+          <p>全流程本地即時抽樣，無內定、無外聯；管理後台與手機遙控即時公示目前生效策略。</p>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <strong>100%</strong>
+            <span>特等獎全員絕對等機率純隨機</span>
+            <small>不受部門保底或提權影響</small>
+          </div>
+          <div class="metric-card">
+            <strong>0.00%</strong>
+            <span>多規模實測全場零中獎部門比例</span>
+            <small>332 人 ~ 4380 人蒙特卡洛模擬</small>
+          </div>
+          <div class="metric-card">
+            <strong>1.5~2.2×</strong>
+            <span>小部門 1~4 等大獎覆蓋率提升</span>
+            <small>大部門覆蓋率穩守 95% ~ 100%</small>
+          </div>
+          <div class="metric-card">
+            <strong>本地 JSON</strong>
+            <span>全部名單、中獎與素材留存本機</span>
+            <small>斷網現場照常開抽、一鍵匯出備份</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 安裝與驗證指引 -->
+    <section id="guide" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow">QUICK START</span>
+          <h2>三步完成安裝與現場準備</h2>
+          <p>支援 Windows 10 / 11 64 位，安裝目錄可自選，升級覆蓋時完整保留全部使用者資料。</p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h3>下載並執行安裝檔</h3>
+            <p>下載 <code>LuckyNight-Setup-<span data-field="version">{{VERSION}}</span>.exe</code> 雙擊安裝。如 Windows 彈出 SmartScreen 提示，點選<strong>「更多資訊」→「仍要執行」</strong>即可（未購商業憑證屬正常現象）。</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h3>匯入名單與設定獎項</h3>
+            <p>啟動後按 <code>Ctrl+2</code> 開啟管理後台，直接匯入 Excel 另存的 CSV（自動識別 UTF-8 / Big5 / GBK），配置獎項名額、大螢幕外觀、音效與 PPT 流程。</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h3>投影全螢幕開抽</h3>
+            <p>按 <code>Ctrl+1</code> 開啟大螢幕並拖至投影螢幕，按 <code>F11</code> 進入全螢幕；使用空格開抽/揭曉，或用管理後台 / 手機掃碼遙控掌控全場。</p>
+          </div>
+        </div>
+
+        <div class="verify-box">
+          <div>
+            <h3>檔案完整性驗證（PowerShell）</h3>
+            <p>安裝前可在安裝檔所在目錄執行以下命令核對 SHA256 雜湊值：</p>
+            <pre class="code-block" id="ps-verify-cmd">Get-FileHash .\{{INSTALLER_NAME}} -Algorithm SHA256</pre>
+            <p class="verify-hash">預期值：<code data-field="sha256">{{SHA256}}</code></p>
+          </div>
+          <div class="verify-actions">
+            <a class="btn btn-outline btn-sm" data-download-sha256 href="{{SHA256_URL}}">↓ 下載 .sha256 檔案</a>
+            <a class="btn btn-ghost btn-sm" href="./updates/latest.yml" target="_blank" rel="noreferrer">檢視 latest.yml</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 更新日誌 -->
+    <section id="release-notes" class="section section-alt">
+      <div class="container">
+        <div class="release-card">
+          <div class="release-head">
+            <div>
+              <span class="section-eyebrow">RELEASE NOTES</span>
+              <h2 data-field="releaseTitle">{{RELEASE_NAME}}</h2>
+              <p class="release-sub">
+                版本號：<strong>v<span data-field="version">{{VERSION}}</span></strong>
+                · 發布日期：<span data-field="releaseDateText">{{RELEASE_DATE_TEXT}}</span>
+                · 安裝檔大小：<span data-field="sizeText">{{SIZE_TEXT}}</span>
+              </p>
+            </div>
+            <div class="release-head-ops">
+              <a class="btn btn-gold" data-download-primary href="{{DOWNLOAD_URL}}">↓ 立即下載 v<span data-field="version">{{VERSION}}</span></a>
+              <a class="btn btn-outline" href="{{GITHUB_RELEASES_URL}}" target="_blank" rel="noreferrer">全部歷史版本</a>
+            </div>
+          </div>
+
+          <pre class="release-notes-body" data-field="releaseNotes">{{RELEASE_NOTES}}</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>✦ 星耀之夜 · 年會抽獎系統</strong>
+        <p>官方引導與自動更新映象站：<code>price.likeasuka.icu</code></p>
+      </div>
+      <div class="footer-links">
+        <a href="{{GITHUB_REPO_URL}}" target="_blank" rel="noreferrer">GitHub 原始碼</a>
+        <a href="{{GITHUB_RELEASES_URL}}" target="_blank" rel="noreferrer">GitHub Releases</a>
+        <a href="./release.json" target="_blank" rel="noreferrer">release.json</a>
+        <a href="./updates/latest.yml" target="_blank" rel="noreferrer">latest.yml</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="site-toast" class="site-toast" role="status" aria-live="polite"></div>
+  <script src="./assets/site.js" defer></script>
+</body>
+</html>

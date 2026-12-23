@@ -1,0 +1,183 @@
+/* 接力抽獎：大螢幕、管理端與手機的專用樣式 */
+
+/* 大尺寸時側欄疊在舞台左側（見 stage.css），中間內容要讓出兩側寬度才不會被蓋住 */
+@media (min-width: 1700px) {
+  .relay-center > *, .relay-strip { max-width: calc(100% - 420px); }
+  .relay-layout .arena-top > :first-child { visibility: hidden; }
+}
+@media (max-width: 1080px) { .relay-layout .prize-panel { display: none; } }
+
+.relay-side {
+  flex: 1;
+  min-height: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0 8px;
+  overflow: hidden;
+}
+.relay-side li {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.relay-layout .pool-summary + .pool-summary { margin-top: 12px; padding-top: 12px; }
+
+/* 左欄：今晚流程 */
+.relay-schedule { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow: auto; scrollbar-width: none; }
+.relay-schedule li { display: flex; gap: 8px; padding: 9px 10px; border-left: 3px solid transparent; border-radius: 6px; font-size: 14px; color: var(--muted); }
+.relay-schedule span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relay-schedule em { font-style: normal; font-size: 12px; color: var(--muted-dim); white-space: nowrap; }
+.relay-schedule .done span { color: var(--muted-dim); }
+.relay-schedule .active { border-color: var(--gold); background: #e7bb6f1f; color: var(--gold-soft); }
+
+/* 舞台下緣：接下來的人與剛抽出的得主 */
+.relay-strip {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  gap: 6px 40px;
+  margin: 0 auto;
+  padding: 0 20px 14px;
+  max-width: 100%;
+  font-size: clamp(13px, 1.05vw, 20px);
+  color: var(--muted);
+}
+.relay-strip p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relay-strip p:first-child:not(:last-child) { flex: none; }
+.relay-strip b { margin-right: 14px; color: var(--gold); font-weight: 600; }
+.relay-strip span { margin-right: 18px; color: var(--text); }
+.relay-strip em { margin-left: 6px; font-style: normal; color: var(--muted); }
+
+.relay-center { align-items: center; gap: clamp(14px, 3vh, 34px); }
+.relay-lead { margin: 0; font-size: clamp(20px, 2.4vw, 42px); color: var(--gold-soft); letter-spacing: 2px; }
+.relay-lead b { color: #fff; }
+
+.relay-card {
+  width: min(88%, 980px);
+  min-height: clamp(150px, 30vh, 340px);
+  padding: 24px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  border: 2px solid var(--gold-line);
+  border-radius: 24px;
+  background: #1d1632d9;
+}
+.relay-card strong {
+  max-width: 100%;
+  font-size: clamp(38px, 6vw, 108px);
+  line-height: 1.32;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.relay-card strong { flex: none; }
+.relay-card.is-long strong { font-size: clamp(26px, 3.4vw, 64px); -webkit-line-clamp: 3; }
+.relay-card small { font-size: clamp(16px, 1.7vw, 30px); color: var(--muted); }
+.relay-card.is-empty { border-style: dashed; color: var(--muted-dim); }
+.relay-card.is-person, .relay-card.is-gift { border-color: var(--gold); animation: relay-pop 0.45s ease-out; }
+.relay-card.is-gift strong { color: var(--gold); }
+@keyframes relay-pop { from { transform: scale(0.86); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .relay-card { animation: none !important; } }
+
+.relay-order {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: min(94%, 1300px);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(130px, 13vw, 220px), 1fr));
+  grid-auto-rows: max-content;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+.relay-order li {
+  padding: 9px 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #1d1632b3;
+  font-size: clamp(15px, 1.4vw, 24px);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.relay-order.is-dense { gap: 6px; grid-template-columns: repeat(auto-fill, minmax(clamp(110px, 10vw, 200px), 1fr)); }
+.relay-order.is-dense li { padding: 4px 10px; font-size: clamp(13px, 1.1vw, 21px); }
+.relay-order:not(.is-result) li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.relay-order b { color: var(--gold); font-variant-numeric: tabular-nums; }
+.relay-order.is-result { grid-template-columns: repeat(auto-fill, minmax(clamp(180px, 18vw, 320px), 1fr)); }
+.relay-order.is-result.is-dense { grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 15vw, 300px), 1fr)); }
+.relay-order.is-result li { justify-content: space-between; }
+.relay-order.is-result li span { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.relay-order em { font-style: normal; font-size: 0.8em; color: var(--gold); overflow: hidden; text-overflow: ellipsis; }
+
+/* 管理端 */
+.relay-orders { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.relay-orders button { padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); text-align: left; }
+.relay-orders button.active { border-color: var(--gold); background: #f3d9a514; }
+.relay-orders strong { display: block; margin-bottom: 6px; }
+.relay-orders button.active strong { color: var(--gold); }
+.relay-orders small { color: var(--muted); line-height: 1.6; }
+.relay-prizes { display: grid; gap: 6px; }
+.relay-prizes label { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.relay-prizes input { width: 18px; height: 18px; accent-color: #e5bb70; }
+.relay-prizes span { flex: 1; min-width: 0; color: var(--muted); }
+.relay-prizes strong { color: var(--text); margin-right: 6px; }
+.relay-prizes small { color: var(--muted-dim); white-space: nowrap; }
+.relay-prizes + .hint { margin-bottom: 4px; }
+.card .gift-note[role='status'] { margin-bottom: 14px; }
+.relay-headline { margin: 4px 0 0; font-size: 26px; color: var(--gold); }
+.relay-list { margin: 0; padding-left: 26px; max-height: 260px; overflow: auto; columns: 3 200px; line-height: 2; font-size: 14px; }
+.relay-list small { color: var(--muted-dim); }
+
+.relay-sessions { margin: 0; padding: 0; list-style: none; }
+.relay-sessions li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.relay-sessions span { flex: 1; min-width: 0; }
+.relay-sessions small { margin-left: 8px; color: var(--muted); }
+.relay-step-editor { flex-basis: 100%; grid-column: 1 / -1; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: #ffffff05; }
+.relay-step-summary { color: var(--muted); }
+
+/* 手機：交給上台的人使用，只留一顆按鈕 */
+.relay-handover {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  padding: max(28px, env(safe-area-inset-top)) 22px max(22px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  background: radial-gradient(circle at 50% 45%, #4e2a6f 0%, var(--bg) 70%);
+  text-align: center;
+}
+.relay-handover-text strong { display: block; font-size: 34px; color: var(--gold-soft); overflow-wrap: anywhere; }
+.relay-handover-text span { display: block; margin-top: 10px; font-size: 18px; color: var(--muted); }
+.relay-handover-btn {
+  width: min(76vw, 46vh);
+  aspect-ratio: 1;
+  padding: 20px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f3d9a5, #c9a35d);
+  color: #1c1226;
+  font-size: 28px;
+  font-weight: 700;
+  box-shadow: 0 12px 50px #c9a35d55;
+}
+.relay-handover-btn.is-rolling { background: linear-gradient(135deg, #e04d6c, #a52445); color: #fff; }
+.relay-handover-btn:disabled { opacity: 0.55; }
+.relay-exit { padding: 12px 20px; border-radius: 99px; color: var(--muted-dim); font-size: 13px; touch-action: none; -webkit-touch-callout: none; }
+.relay-exit.holding { color: var(--gold); background: #ffffff10; }
+.flow-fields .relay-step-summary { flex: 0 1 auto; min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,0 +1,194 @@
+import { useEffect } from 'react'
+import { create } from 'zustand'
+import { fetchRelay, postRelay, setDisplayTarget } from '../lib/api'
+import { flushPersistenceNow, useStorage } from '../lib/persist'
+import { toastError } from '../components/Toast'
+import { askConfirm } from '../components/ConfirmDialog'
+import { zoneLabel } from '../lib/zones'
+import { effectivePrizeTier } from '../lib/prizeEffect'
+import type { FlowStep, Prize, RelayConfig, RelayOrder } from './types'
+
+/**
+ * 接力抽獎的畫面狀態。流程與抽籤都在伺服器（server/relay.js），
+ * 這裡只負責顯示伺服器回報的進度，以及送出「按了一下」。
+ */
+
+export type RelayPerson = { id: string; name: string; dept: string }
+export type RelayWin = { person: RelayPerson; prizeId: string; prizeName: string; gift: string }
+
+export type RelayStep = 'person' | 'rolling-person' | 'order' | 'gift' | 'rolling-gift' | 'result' | 'finished'
+
+/** 一場的摘要，包含暫停中與已完成的場次 */
+export type RelayOutline = {
+  id: string
+  /** 對應的流程環節；臨時開始的場次為 null */
+  stepId: string | null
+  title: string
+  step: RelayStep
+  done: number
+  current: RelayPerson | null
+  peopleLeft: number
+  giftsLeft: number
+}
+
+export type RelaySession = RelayOutline & {
+  order: RelayOrder
+  /** null 代表不分區 */
+  zone: string | null
+  prizeIds: string[]
+  /** 滾動時輪播的內容：抽人時是人，抽獎品時是獎品 */
+  roll: (RelayPerson | { prizeName: string; gift: string })[]
+  history: RelayWin[]
+  skipped: (RelayPerson & { reason: 'absent' | 'ineligible' })[]
+  upcoming: RelayPerson[]
+}
+
+/** version 只會變大，用來丟棄較晚送達的舊狀態 */
+export type RelayView = { version: number; session: RelaySession | null; sessions: RelayOutline[] }
+export type RelayInput = Partial<RelayConfig> & { personId?: string; stepId?: string; id?: string }
+export type RelayAction = 'start' | 'press' | 'skip' | 'recall' | 'end' | 'enter' | 'pause' | 'resume' | 'discard'
+export type RelayPlan = { members: number; people: number; gifts: number }
+
+export type { RelayOrder }
+
+export const ORDER_LABELS: Record<RelayOrder, string> = {
+  relay: '接力抽下一位',
+  list: '照名單順序',
+  shuffle: '第一抽隨機排序',
+}
+
+/** 這些操作要讓投影畫面回到抽獎大螢幕；enter / pause 由流程控制自己切換 */
+const SHOWS_STAGE: RelayAction[] = ['start', 'press', 'skip', 'resume']
+
+type RelayStore = {
+  view: RelayView
+  busy: boolean
+  receive: (view: RelayView | null | undefined) => void
+  send: (action: RelayAction, input?: RelayInput) => Promise<boolean>
+}
+
+export const useRelay = create<RelayStore>((set, get) => ({
+  view: { version: -1, session: null, sessions: [] },
+  busy: false,
+
+  receive: (view) => {
+    if (view && view.version > get().view.version) set({ view })
+  },
+
+  send: async (action, input) => {
+    if (get().busy) return false
+    set({ busy: true })
+    try {
+      const { version, session } = get().view
+      const rolling = session?.step.startsWith('rolling')
+      if (!rolling) await flushPersistenceNow() // 名單、獎項或流程剛改過時，先存好再抽
+      if (!rolling && SHOWS_STAGE.includes(action)) await setDisplayTarget('stage')
+      const res = await postRelay({ action, expect: version, ...input })
+      get().receive(res.view)
+      // 別台裝置搶先按下：畫面已更新成最新狀態，不需要當成錯誤
+      if (res.error && !(res.stale && action === 'press')) toastError(res.error)
+      return !res.error
+    } catch (error) {
+      toastError(error instanceof Error ? error.message : '接力抽獎操作失敗')
+      return false
+    } finally {
+      set({ busy: false })
+    }
+  },
+}))
+
+export function useRelaySession(): RelaySession | null {
+  return useRelay((s) => s.view.session)
+}
+
+/** 接收伺服器推送；另外定期詢問一次，補上斷線或手機休眠期間漏掉的變化 */
+export function useRelaySync() {
+  const mode = useStorage((s) => s.mode)
+  useEffect(() => {
+    if (mode !== 'json') return
+    const { receive } = useRelay.getState()
+    const load = () => void fetchRelay().then(receive)
+    const pull = () => {
+      if (!document.hidden) load()
+    }
+    const onPush = (event: Event) => receive((event as CustomEvent<RelayView>).detail)
+    load() // 在背景分頁開啟時也要先取得目前進度
+    const timer = setInterval(pull, 2500)
+    window.addEventListener('lucky-night:relay', onPush)
+    document.addEventListener('visibilitychange', pull)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('lucky-night:relay', onPush)
+      document.removeEventListener('visibilitychange', pull)
+    }
+  }, [mode])
+}
+
+export const isOpenRelay = (s: RelayOutline) => s.step !== 'finished'
+
+/** 流程與場次清單上的狀態文字 */
+export function relayStatus(s: RelayOutline | undefined, active: boolean): string {
+  if (!s) return '尚未開始'
+  if (!isOpenRelay(s)) return `已完成 · ${s.done} 人`
+  return `${active ? '進行中' : '未完成'} · 已抽 ${s.done} 人`
+}
+
+/** 流程環節的設定摘要 */
+export function relaySummary(config: RelayConfig | undefined, prizes: readonly Prize[]): string {
+  if (!config?.prizeIds.length) return '還沒勾選獎項'
+  const names = prizes.filter((p) => config.prizeIds.includes(p.id)).map((p) => p.name)
+  return [ORDER_LABELS[config.order], config.zone === null ? '不分區' : zoneLabel(config.zone), names.join('、')].join(' · ')
+}
+
+/** 新的一場預設放入哪些獎項：不含大獎，也不含已經排在其他環節的獎項 */
+export function defaultRelayConfig(prizes: readonly Prize[], steps: readonly FlowStep[] = []): RelayConfig {
+  const planned = new Set(steps.flatMap((s) => (s.kind === 'relay' ? s.relay?.prizeIds ?? [] : [s.prizeId])))
+  const prizeIds = prizes.filter((p) => effectivePrizeTier(p) === 'normal' && !planned.has(p.id)).map((p) => p.id)
+  return { order: 'relay', zone: null, prizeIds }
+}
+
+const progress = (s: RelayOutline) => {
+  const waiting = s.step === 'gift' && s.current ? `目前輪到 ${s.current.name}，還沒抽獎品。` : ''
+  if (!s.giftsLeft) return `已抽出 ${s.done} 人，獎品已經全部抽完。`
+  return `已抽出 ${s.done} 人，還可上台 ${s.peopleLeft} 人，剩 ${s.giftsLeft} 份獎品。${waiting}`
+}
+
+/**
+ * 切換到流程的另一個位置（next 為 null 代表一般抽獎大螢幕）之前呼叫。
+ * 離開或回到沒抽完的場次都先跳出通知；進度與中獎記錄都會保留。回傳 false 代表不要切換。
+ */
+export async function relaySwitch(next: FlowStep | null): Promise<boolean> {
+  const { receive } = useRelay.getState()
+  await flushPersistenceNow()
+  const fresh = await fetchRelay(true)
+  receive(fresh)
+  const { session, sessions } = fresh ?? useRelay.getState().view
+  const target = next?.kind === 'relay' ? next : null
+  if (session && session.stepId === target?.id) return true
+  if (session?.step.startsWith('rolling')) {
+    toastError('接力抽獎進行中，請先停止再切換')
+    return false
+  }
+
+  const leaving = session && isOpenRelay(session) ? session : null
+  const back = target && sessions.find((s) => s.stepId === target.id && isOpenRelay(s))
+  if (leaving || back) {
+    const ok = await askConfirm({
+      title: leaving ? `「${leaving.title}」還沒抽完，要離開嗎？` : `「${back!.title}」上次抽到一半`,
+      message: [
+        leaving && `${progress(leaving)}進度和中獎記錄都會保留，之後可以回來接著抽。`,
+        back && `${leaving ? `接下來的「${back.title}」上次也沒抽完：` : ''}${progress(back)}${back.giftsLeft ? '會從這裡接著抽。' : '進入後會直接顯示結果。'}`,
+      ].filter(Boolean).join('\n'),
+      confirmText: leaving ? '保留進度並切換' : back?.giftsLeft ? '接著抽' : '進入',
+    })
+    if (!ok) return false
+  }
+  const { send } = useRelay.getState()
+  if (target) return send('enter', { stepId: target.id })
+  return session ? send('pause') : true
+}
+
+/** 一般抽獎開始前呼叫：有接力抽獎在畫面上時，先確認並收起來 */
+export async function relayAllowsDraw(): Promise<boolean> {
+  return useRelay.getState().view.session ? relaySwitch(null) : true
+}

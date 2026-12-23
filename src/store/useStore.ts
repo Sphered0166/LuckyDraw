@@ -1,0 +1,547 @@
+import { create } from 'zustand'
+import type {
+  AudioSettings,
+  BackgroundSettings,
+  DrawSettings,
+  EventFlow,
+  FlowDeck,
+  LotteryData,
+  Person,
+  Prize,
+  RelayConfig,
+  FlowSlidePage,
+  FlowStep,
+  StageCopy,
+  WinRecord,
+} from './types'
+import { activeFlowStep, normalizePages, sourcePagesOf } from '../lib/flow'
+import { resolvePrizeEffect } from '../lib/prizeEffect'
+import { eligiblePeople, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
+import { demoPeople } from '../lib/csv'
+import { uid } from '../lib/random'
+import { checkGiftItems, giftTotal, normalizeGiftItems } from '../lib/gifts'
+import { DEFAULT_COPY } from '../lib/theme'
+
+/** 離線備援用的 localStorage key（同時也是舊版本的儲存位置，做了相容讀取） */
+export const STORAGE_KEY = 'lucky-night-v1'
+
+/** 用戶端標識：區分「大螢幕」和「管理端」兩個視窗 */
+export const CLIENT_ID = uid()
+
+export const DEFAULT_PRIZES: Prize[] = [
+  { id: 'p1', name: '特等獎', gift: '年度驚喜大獎', total: 1, maxDraw: 1 },
+  { id: 'p2', name: '一等獎', gift: '高階平板電腦', total: 3, maxDraw: 3 },
+  { id: 'p3', name: '二等獎', gift: '無線降噪耳機', total: 10, maxDraw: 10 },
+  { id: 'p4', name: '三等獎', gift: '新年心意禮盒', total: 30, maxDraw: 30 },
+]
+
+const DEFAULT_FLOW: EventFlow = { steps: [], activeStepId: null, slideIndex: 0 }
+
+const DEFAULT_AUDIO: AudioSettings = {
+  bgmEnabled: false,
+  bgmVolume: 0.45,
+  bgmLoop: true,
+  bgmAssetId: null,
+  bgmName: '',
+  bgmAutoplay: true,
+  sfxEnabled: true,
+  sfxVolume: 0.7,
+  rollSfx: 'tick',
+  winSfx: 'fanfare',
+}
+
+const DEFAULT_BACKGROUND: BackgroundSettings = {
+  presetId: 'violet',
+  imageAssetId: null,
+  imageName: '',
+  imageOpacity: 100,
+  imageBlur: 0,
+  dim: 0,
+  spotlight: true,
+}
+
+const DEFAULT_DRAW: DrawSettings = {
+  batchMax: 30,
+  rollInterval: 90,
+  autoStopSeconds: 0,
+  maxWinsPerPerson: 1,
+  revealDelay: 90,
+  confetti: true,
+  soundOnDraw: true,
+  deptCoverage: true,
+}
+
+/** 無後端時的備援初始資料（有後端時以 data/*.json 為準） */
+export function initialData(): LotteryData {
+  return {
+    copy: { ...DEFAULT_COPY },
+    people: demoPeople(300),
+    prizes: DEFAULT_PRIZES.map((p) => ({ ...p })),
+    records: [],
+    audio: { ...DEFAULT_AUDIO },
+    background: { ...DEFAULT_BACKGROUND },
+    draw: { ...DEFAULT_DRAW },
+    selectedPrizeId: 'p4',
+    batch: 30,
+    flow: { ...DEFAULT_FLOW, steps: [] },
+  }
+}
+
+function clampBatch(n: number, draw: DrawSettings): number {
+  const max = Math.max(1, Math.floor(draw.batchMax))
+  return Math.max(1, Math.min(max, Math.floor(Number(n) || 1)))
+}
+
+/* ------------------------------------------------------------------ */
+/* 派生計算（大螢幕與管理端共用同一套口徑）                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 抽獎口徑計算所需的最小資料切片。`LotteryData`（乃至整個 store）天然滿足它，
+ * 所以這些函式既能被頁面直接呼叫，也能被只拿到區域性資料的場景沿用。
+ */
+export type BatchScope = Pick<LotteryData, 'prizes' | 'records' | 'people' | 'draw'>
+
+export function prizeById(data: BatchScope, id: string): Prize | undefined {
+  return data.prizes.find((p) => p.id === id)
+}
+
+export function currentPrize(data: LotteryData): Prize {
+  return prizeById(data, data.selectedPrizeId) ?? data.prizes[0]
+}
+
+export function usedCount(data: BatchScope, prizeId: string): number {
+  return data.records.filter((r) => r.prizeId === prizeId).length
+}
+
+/**
+ * 補齊獎項缺失的 maxDraw（老版本 data/prizes.json 裡沒有這個欄位）。
+ * 沒有值或值非法時退回 total，保證「預設與獎品數量一致」。
+ */
+export function normalizePrizes(prizes: readonly Prize[]): Prize[] {
+  return prizes.map(({ giftItems: rawItems, zones: rawZones, ...p }) => {
+    const zones = normalizePrizeZones(rawZones)
+    const giftItems = normalizeGiftItems(rawItems)
+    const total = giftItems
+      ? giftTotal(giftItems)
+      : Number.isFinite(p.total) ? Math.max(1, Math.floor(p.total)) : 1
+    const maxDraw = !giftItems && Number.isFinite(p.maxDraw) ? Math.max(1, Math.floor(p.maxDraw)) : total
+    return {
+      ...p,
+      total,
+      maxDraw,
+      ...(giftItems ? { giftItems } : {}),
+      ...(zones ? { zones } : {}),
+      ...(p.effect ? { effect: resolvePrizeEffect(p) } : {}),
+    }
+  })
+}
+
+/**
+ * 該獎項實際可抽出的名額上限 = min(獎品總數, 最大抽出量)。
+ *
+ * 兩個欄位的職責不同：total 是「準備了多少獎品」，maxDraw 是「今晚最多抽多少個」。
+ * 取 min 而不是直接用 maxDraw，是為了防止把 maxDraw 設得比庫存還大。
+ * 這裡對 maxDraw 缺失做了備援，即使資料沒經過 normalizePrizes 也不會算出 NaN。
+ */
+export function prizeLimit(prize: Prize): number {
+  const total = Math.max(1, Math.floor(prize.total) || 1)
+  const cap = Number.isFinite(prize.maxDraw) ? Math.floor(prize.maxDraw) : total
+  return Math.max(0, Math.min(total, cap))
+}
+
+export function remainingOf(data: BatchScope, prizeId: string): number {
+  const prize = prizeById(data, prizeId)
+  if (!prize) return 0
+  return Math.max(0, prizeLimit(prize) - usedCount(data, prizeId))
+}
+
+/**
+ * 「本輪抽取」人數該自動取多少 —— 等於該獎項還能抽幾個。
+ *
+ * 這個數字天然跟著獎項走：切到三等獎就該是 30、切到特等獎就該是 1，
+ * 否則每換一個獎項都要在大螢幕上連點幾十下「＋」。結果還會受
+ * 「每輪人數上限」與抽獎池剩餘人數約束，最後由 clampBatch 收進 [1, batchMax]。
+ */
+export function autoBatchFor(data: BatchScope, prizeId: string): number {
+  return clampBatch(Math.min(remainingOf(data, prizeId), drawPool(data, prizeById(data, prizeId)).length), data.draw)
+}
+
+export function winCountMap(records: readonly WinRecord[]): Map<string, number> {
+  const map = new Map<string, number>()
+  for (const r of records) map.set(r.person.id, (map.get(r.person.id) ?? 0) + 1)
+  return map
+}
+
+/**
+ * 某獎項的抽獎池 = 分區符合該獎項、且中獎次數未達上限的人。
+ * 必須明確傳入獎項，避免漏掉分區限制；傳 null 代表不限獎項，只用於統計。
+ * maxWinsPerPerson 預設為 1，等價於原版「中過就不再參與」；
+ * 調大即為 hi現場 那種允許重複中獎的模式。
+ */
+export function drawPool(data: BatchScope, prize: Prize | null | undefined): Person[] {
+  const counts = winCountMap(data.records)
+  const limit = Math.max(1, data.draw.maxWinsPerPerson)
+  return eligiblePeople(data.people, prize).filter((p) => (counts.get(p.id) ?? 0) < limit)
+}
+
+export function winnerIds(records: readonly WinRecord[]): Set<string> {
+  return new Set(records.map((r) => r.person.id))
+}
+
+export function roundCount(records: readonly WinRecord[]): number {
+  return new Set(records.map((r) => r.round)).size
+}
+
+/**
+ * 來源頁清單：已存在的照抄，缺漏的按「整份 deck 順序頁」補上。
+ * 保證 slideAssetIds 裡的每一頁都能在選頁面板裡被勾到 / 取消。
+ */
+function normalizeStepPages(step: FlowStep, slideAssetIds: string[]): FlowSlidePage[] {
+  const pages = normalizePages(step.sourcePages)
+  const known = new Set(pages.map((page) => page.assetId))
+  const deck = typeof step.pptxAssetId === 'string' && step.pptxAssetId ? step.pptxAssetId : null
+  slideAssetIds.forEach((assetId, index) => {
+    if (known.has(assetId)) return
+    pages.splice(index, 0, { assetId, pptxAssetId: deck, pptxPage: deck ? index + 1 : null })
+  })
+  return pages
+}
+
+/** 素材庫：老資料裡環節自帶的 deck 也補進來，後續環節才能直接沿用同一份 PPT 的其它頁 */
+function normalizeDecks(flow: EventFlow, steps: FlowStep[]): FlowDeck[] {
+  const decks: FlowDeck[] = []
+  const seen = new Set<string>()
+  for (const raw of Array.isArray(flow.decks) ? flow.decks : []) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id) continue
+    const pages = normalizePages(raw.pages)
+    if (!pages.length) continue
+    const pptxAssetId = typeof raw.pptxAssetId === 'string' && raw.pptxAssetId ? raw.pptxAssetId : null
+    decks.push({
+      id: raw.id,
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : 'PPT 素材',
+      pptxAssetId,
+      pages,
+    })
+    if (pptxAssetId) seen.add(pptxAssetId)
+  }
+  for (const step of steps) {
+    if (step.kind !== 'slides') continue
+    const deck = typeof step.pptxAssetId === 'string' && step.pptxAssetId ? step.pptxAssetId : null
+    if (!deck || seen.has(deck)) continue
+    const pages = sourcePagesOf(step).filter((page) => page.pptxAssetId === deck && page.pptxPage)
+    if (!pages.length) continue
+    decks.push({ id: `deck-${deck}`, name: step.title || 'PPT 素材', pptxAssetId: deck, pages })
+    seen.add(deck)
+  }
+  return decks
+}
+
+function normalizeRelayConfig(raw: Partial<RelayConfig> | undefined, prizes: readonly Prize[]): RelayConfig {
+  const order = raw?.order
+  const ids = Array.isArray(raw?.prizeIds) ? raw.prizeIds : []
+  return {
+    order: order === 'list' || order === 'shuffle' ? order : 'relay',
+    zone: typeof raw?.zone === 'string' ? raw.zone : null,
+    prizeIds: prizes.filter((p) => ids.includes(p.id)).map((p) => p.id),
+  }
+}
+
+function normalizeFlow(flow: EventFlow | undefined, prizes: readonly Prize[]): EventFlow {
+  if (!flow || !Array.isArray(flow.steps)) return { ...DEFAULT_FLOW, steps: [] }
+  const steps: FlowStep[] = flow.steps
+    .filter((step): step is FlowStep => !!step && typeof step.id === 'string')
+    .map((step) => {
+      const slideAssetIds = Array.isArray(step.slideAssetIds)
+        ? step.slideAssetIds.filter((id): id is string => typeof id === 'string')
+        : []
+      return {
+        id: step.id,
+        title: typeof step.title === 'string' ? step.title : '',
+        kind: step.kind === 'slides' || step.kind === 'lottery' || step.kind === 'relay' ? step.kind : 'interlude',
+        slideAssetIds,
+        sourcePages: normalizeStepPages(step, slideAssetIds),
+        pptxAssetId: typeof step.pptxAssetId === 'string' ? step.pptxAssetId : null,
+        nativePlayback: typeof step.pptxAssetId === 'string' && step.nativePlayback !== false,
+        startSlideIndex: Math.max(0, Math.min(
+          Math.max(0, slideAssetIds.length - 1),
+          Math.floor(Number(step.startSlideIndex) || 0),
+        )),
+        prizeId: typeof step.prizeId === 'string' && prizes.some((p) => p.id === step.prizeId)
+          ? step.prizeId
+          : null,
+        ...(step.kind === 'relay' ? { relay: normalizeRelayConfig(step.relay, prizes) } : {}),
+      }
+    })
+  const decks = normalizeDecks(flow, steps)
+  const active = activeFlowStep({ ...flow, steps, decks })
+  const maxSlide = active?.kind === 'slides' ? Math.max(0, active.slideAssetIds.length - 1) : 0
+  return {
+    steps,
+    activeStepId: active?.id ?? null,
+    slideIndex: Math.max(0, Math.min(maxSlide, Math.floor(Number(flow.slideIndex) || 0))),
+    decks,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Store                                                              */
+/* ------------------------------------------------------------------ */
+
+type Actions = {
+  setCopy: (patch: Partial<StageCopy>) => void
+  addPeople: (people: Person[]) => number
+  /** 批次設定分區（工號 → 該員的所有分區，空陣列代表取消分區），回傳實際變更人數 */
+  setPeopleZones: (zones: ReadonlyMap<string, readonly string[]>) => number
+  /** 限定獎項可參加的分區；undefined 代表所有人 */
+  setPrizeZones: (id: string, zones: string[] | undefined) => void
+  removePerson: (id: string) => { ok: boolean; reason?: string }
+  clearPending: () => number
+  loadDemo: (replace: boolean) => void
+  savePrizes: (prizes: Prize[]) => { ok: boolean; reason?: string }
+  addPrize: () => Prize
+  removePrize: (id: string) => { ok: boolean; reason?: string }
+  pushRecords: (records: WinRecord[]) => void
+  clearRecords: () => void
+  updateAudio: (patch: Partial<AudioSettings>) => void
+  updateBackground: (patch: Partial<BackgroundSettings>) => void
+  updateDraw: (patch: Partial<DrawSettings>) => void
+  setSelectedPrize: (id: string) => void
+  /** 把「本輪抽取」對齊到目前獎項的可用名額（大螢幕載入完資料後呼叫一次） */
+  syncBatchToPrize: () => void
+  setBatch: (n: number) => void
+  setFlow: (flow: EventFlow) => void
+  activateFlowStep: (id: string | null, slideIndex?: number) => void
+  /**
+   * 在目前值上增減。走 store 裡的最新值而不是渲染時的閉包，
+   * 避免同一個任務裡連續點「＋」時每次都用同一個舊值算（結果只加 1）。
+   */
+  stepBatch: (delta: number) => void
+  resetAll: () => void
+  /** 外部資料（後端 JSON / 備份檔案 / 另一個視窗）合併進 store */
+  applyRemote: (patch: Partial<LotteryData>) => void
+  exportData: () => LotteryData
+}
+
+export type LotteryStore = LotteryData & Actions
+
+export const useStore = create<LotteryStore>()((set, get) => ({
+  ...initialData(),
+
+  setCopy: (patch) => set((s) => ({ copy: { ...s.copy, ...patch } })),
+
+  addPeople: (people) => {
+    if (!people.length) return 0
+    const taken = new Set(get().people.map((p) => p.id))
+    const fresh = people.filter((p) => !taken.has(p.id))
+    if (fresh.length) set((s) => ({ people: [...s.people, ...fresh] }))
+    return fresh.length
+  },
+
+  setPeopleZones: (zones) => {
+    let changed = 0
+    const people = get().people.map((p) => {
+      const raw = zones.get(p.id)
+      if (raw === undefined) return p
+      const next = parseZones(raw.join('、'))
+      const old = zonesOf(p)
+      if (next.length === old.length && next.every((z) => old.includes(z))) return p
+      changed++
+      const { zones: _old, ...rest } = p
+      return next.length ? { ...rest, zones: next } : rest
+    })
+    if (changed) set((s) => ({ people, batch: autoBatchFor({ ...s, people }, s.selectedPrizeId) }))
+    return changed
+  },
+
+  setPrizeZones: (id, zones) =>
+    set((s) => {
+      const prizes = normalizePrizes(s.prizes.map((p) => (p.id === id ? { ...p, zones } : p)))
+      return { prizes, ...(id === s.selectedPrizeId ? { batch: autoBatchFor({ ...s, prizes }, id) } : {}) }
+    }),
+
+  removePerson: (id) => {
+    const s = get()
+    if (s.records.some((r) => r.person.id === id)) {
+      return { ok: false, reason: '該成員已有中獎記錄，請先清空中獎記錄' }
+    }
+    set({ people: s.people.filter((p) => p.id !== id) })
+    return { ok: true }
+  },
+
+  clearPending: () => {
+    const s = get()
+    const kept = new Set(s.records.map((r) => r.person.id))
+    const removed = s.people.length - kept.size
+    set({ people: s.people.filter((p) => kept.has(p.id)) })
+    return Math.max(0, removed)
+  },
+
+  loadDemo: (replace) => {
+    const demo = demoPeople(300)
+    set((s) => ({ people: replace ? demo : dedupeAppend(s.people, demo) }))
+  },
+
+  savePrizes: (prizes) => {
+    const s = get()
+    if (!prizes.length) return { ok: false, reason: '至少保留一個獎項' }
+    for (const p of prizes) {
+      if (!p.name.trim()) return { ok: false, reason: '獎項名稱不能為空' }
+      if (!p.gift.trim()) return { ok: false, reason: '獎品說明不能為空' }
+      const giftProblem = checkGiftItems(p, prizeById(s, p.id), s.records)
+      if (giftProblem) return { ok: false, reason: giftProblem }
+      if (!Number.isInteger(p.total) || p.total < 1) {
+        return { ok: false, reason: '獎品數量必須是大於 0 的整數' }
+      }
+      if (!Number.isInteger(p.maxDraw) || p.maxDraw < 1) {
+        return { ok: false, reason: '最大抽出量必須是大於 0 的整數' }
+      }
+      const used = usedCount(s, p.id)
+      if (p.total < used) return { ok: false, reason: `「${p.name}」獎品數量不能少於已中獎的 ${used} 人` }
+      if (p.maxDraw < used) return { ok: false, reason: `「${p.name}」最大抽出量不能少於已中獎的 ${used} 人` }
+    }
+    // 抽出量超過獎品數量沒有意義，儲存時直接收斂，避免大螢幕算出矛盾的名額
+    const normalized = prizes.map((p) => ({ ...p, maxDraw: Math.min(p.maxDraw, p.total) }))
+    const nextSelected = normalized.some((p) => p.id === s.selectedPrizeId) ? s.selectedPrizeId : normalized[0].id
+    set({ prizes: normalized, selectedPrizeId: nextSelected, flow: normalizeFlow(s.flow, normalized) })
+    return { ok: true }
+  },
+
+  addPrize: () => {
+    const prize: Prize = { id: uid(), name: '新獎項', gift: '幸運好禮', total: 5, maxDraw: 5 }
+    set((s) => ({ prizes: [...s.prizes, prize] }))
+    return prize
+  },
+
+  removePrize: (id) => {
+    const s = get()
+    if (s.prizes.length <= 1) return { ok: false, reason: '至少保留一個獎項' }
+    if (usedCount(s, id)) return { ok: false, reason: '該獎項已產生中獎記錄，無法刪除' }
+    const prizes = s.prizes.filter((p) => p.id !== id)
+    set({ prizes, selectedPrizeId: s.selectedPrizeId === id ? prizes[0].id : s.selectedPrizeId, flow: normalizeFlow(s.flow, prizes) })
+    return { ok: true }
+  },
+
+  pushRecords: (records) => set((s) => ({ records: [...s.records, ...records] })),
+
+  clearRecords: () => set((s) => {
+    const records: WinRecord[] = []
+    return {
+      records,
+      // 清空中獎歷史後，目前獎項重新擁有完整名額；本輪人數同步回該獎項的可抽人數。
+      batch: autoBatchFor({ ...s, records }, s.selectedPrizeId),
+    }
+  }),
+
+  updateAudio: (patch) => set((s) => ({ audio: { ...s.audio, ...patch } })),
+  updateBackground: (patch) => set((s) => ({ background: { ...s.background, ...patch } })),
+  updateDraw: (patch) =>
+    set((s) => {
+      const draw = { ...s.draw, ...patch }
+      return { draw, batch: clampBatch(s.batch, draw) }
+    }),
+
+  // 換獎項時「本輪抽取」跟著走：切到三等獎就是 30、切到特等獎就是 1
+  setSelectedPrize: (id) => set((s) => ({
+    selectedPrizeId: id,
+    batch: autoBatchFor(s, id),
+    flow: s.flow.steps.some((step) => step.id === s.flow.activeStepId && step.kind === 'lottery')
+      ? { ...s.flow, steps: s.flow.steps.map((step) => step.id === s.flow.activeStepId ? { ...step, prizeId: id } : step) }
+      : s.flow,
+  })),
+
+  syncBatchToPrize: () => {
+    const s = get()
+    const next = autoBatchFor(s, s.selectedPrizeId)
+    if (next !== s.batch) set({ batch: next })
+  },
+
+  setBatch: (n) => set((s) => ({ batch: clampBatch(n, s.draw) })),
+  stepBatch: (delta) => set((s) => ({ batch: clampBatch(s.batch + delta, s.draw) })),
+  setFlow: (flow) => set((s) => ({ flow: normalizeFlow(flow, s.prizes) })),
+  activateFlowStep: (id, slideIndex = 0) => set((s) => {
+    const flow = normalizeFlow({ ...s.flow, activeStepId: id, slideIndex }, s.prizes)
+    const step = flow.steps.find((item) => item.id === flow.activeStepId)
+    if (step?.kind === 'lottery' && step.prizeId) {
+      return {
+        flow,
+        selectedPrizeId: step.prizeId,
+        batch: autoBatchFor(s, step.prizeId),
+      }
+    }
+    return { flow }
+  }),
+
+  resetAll: () => set(initialData()),
+
+  /**
+   * 區域性合併外部資料。
+   * 只覆蓋傳進來的欄位，未提供的保持原樣；同時對獎項選中項做一次存在性驗證。
+   */
+  applyRemote: (patch) =>
+    set((s) => {
+      const people = Array.isArray(patch.people) ? patch.people : s.people
+      // 正規化：老版本的 prizes.json 沒有 maxDraw 欄位，在這裡一次性補齊
+      const prizes =
+        Array.isArray(patch.prizes) && patch.prizes.length ? normalizePrizes(patch.prizes) : s.prizes
+      const records = Array.isArray(patch.records) ? patch.records : s.records
+      const mergedDraw = patch.draw ? { ...s.draw, ...patch.draw } : s.draw
+      // 老版本的 settings.json 裡沒有 deptCoverage。undefined 是假值，會靜默關掉
+      // 部門保底，所以這裡顯式正規化：只有使用者明確關掉（false）才不生效。
+      const draw: DrawSettings = { ...mergedDraw, deptCoverage: mergedDraw.deptCoverage !== false }
+      const flow = normalizeFlow(patch.flow ?? s.flow, prizes)
+
+      let selectedPrizeId = patch.selectedPrizeId ?? s.selectedPrizeId
+      if (!prizes.some((p) => p.id === selectedPrizeId)) selectedPrizeId = prizes[0].id
+
+      return {
+        copy: patch.copy ? { ...s.copy, ...patch.copy } : s.copy,
+        people,
+        prizes,
+        records,
+        audio: patch.audio ? { ...s.audio, ...patch.audio } : s.audio,
+        background: patch.background ? { ...s.background, ...patch.background } : s.background,
+        draw,
+        selectedPrizeId,
+        flow,
+        /*
+          選中獎項變了（例如管理端切了獎項），「本輪抽取」要跟著走，
+          否則大螢幕還停在舊獎項的人數上。
+          純資料同步（獎項沒變）時保持原值，別覆蓋使用者在大螢幕上手動調過的數字。
+        */
+        batch:
+          selectedPrizeId !== s.selectedPrizeId
+            ? autoBatchFor({ prizes, records, people, draw }, selectedPrizeId)
+            : patch.batch !== undefined
+              ? clampBatch(patch.batch, draw)
+              : clampBatch(s.batch, draw),
+      }
+    }),
+
+  exportData: () => {
+    const s = get()
+    return {
+      copy: s.copy,
+      people: s.people,
+      prizes: s.prizes,
+      records: s.records,
+      audio: s.audio,
+      background: s.background,
+      draw: s.draw,
+      selectedPrizeId: s.selectedPrizeId,
+      batch: s.batch,
+      flow: s.flow,
+    }
+  },
+}))
+
+function dedupeAppend(base: readonly Person[], extra: readonly Person[]): Person[] {
+  const taken = new Set(base.map((p) => p.id))
+  const out = [...base]
+  for (const p of extra) {
+    if (taken.has(p.id)) continue
+    taken.add(p.id)
+    out.push(p)
+  }
+  return out
+}

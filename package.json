@@ -1,0 +1,85 @@
+{
+  "name": "lucky-night",
+  "private": true,
+  "version": "1.5.5",
+  "type": "module",
+  "main": "electron/main.js",
+  "description": "星耀之夜 · 年會抽獎系統（React 版）",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/index.js",
+    "serve": "npm run build && node server/index.js",
+    "desktop": "npm run build && electron .",
+    "desktop:pack": "node scripts/build-signed.mjs",
+    "desktop:pack:unsigned": "npm run build && electron-builder --win nsis --publish never",
+    "desktop:dir": "npm run build && electron-builder --win --dir --publish never",
+    "desktop:msix:preview": "npm run desktop:dir && node scripts/build-msix.mjs --preview",
+    "desktop:msix": "npm run desktop:dir && node scripts/build-msix.mjs",
+    "release:verify": "node scripts/prepare-release-assets.mjs",
+    "site:build": "node scripts/build-site.mjs",
+    "test": "node --test server/*.test.js electron/*.test.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^7.18.8",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^44.13.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.6.3",
+    "vite": "^7.3.8"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "^11.0.22",
+      "plist": "^6.0.1",
+      "semver": "^7.8.6",
+      "tar": "^8.1.12",
+      "@electron/osx-sign": "^2.7.3",
+      "@electron/universal": "^3.0.6"
+    },
+    "tar": "^8.1.12"
+  },
+  "build": {
+    "appId": "com.luckynight.lottery",
+    "productName": "星耀之夜抽獎系統",
+    "artifactName": "LuckyNight-Setup-${version}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "publish": null,
+    "files": [
+      "dist/**/*",
+      "server/**/*",
+      "electron/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "executableName": "LuckyNight",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "星耀之夜抽獎系統"
+    }
+  }
+}

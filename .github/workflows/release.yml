@@ -1,0 +1,320 @@
+name: Release Desktop (Windows Auto-Update)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可選：目標標籤（如 v1.5.5，留空預設使用 package.json 版本）'
+        required: false
+        default: ''
+      draft:
+        description: '以草稿（Draft）形式建立 Release（草稿不會推送到官網）'
+        type: boolean
+        required: false
+        default: false
+      prerelease:
+        description: '標記為預發布版本（Pre-release）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Installer
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.assets.outputs.version }}
+      tag: ${{ steps.assets.outputs.tag }}
+      installer_name: ${{ steps.assets.outputs.installer_name }}
+      sha256: ${{ steps.assets.outputs.sha256 }}
+      size: ${{ steps.assets.outputs.size }}
+      draft: ${{ steps.meta.outputs.draft }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate release tag and package version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $pkg = Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json
+          $version = [string]$pkg.version
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid package.json version: $version"
+          }
+          $expectedTag = "v$version"
+          if ($env:EVENT_NAME -eq 'push') {
+            $tag = $env:REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = $expectedTag
+          }
+          if ($tag -ne $expectedTag) {
+            throw "Release tag ($tag) does not match package.json version ($expectedTag)."
+          }
+          $isPrerelease = if ($env:EVENT_NAME -eq 'workflow_dispatch') { '${{ inputs.prerelease }}' } else { if ($version -match '-') { 'true' } else { 'false' } }
+          $isDraft = if ($env:EVENT_NAME -eq 'workflow_dispatch') { '${{ inputs.draft }}' } else { 'false' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
+          "draft=$isDraft" >> $env:GITHUB_OUTPUT
+          Write-Host "Release validated: $tag (draft=$isDraft, prerelease=$isPrerelease)"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run quality gates (typecheck & tests)
+        run: |
+          npm run typecheck
+          npm test
+          foreach ($script in @('server/control-pptx.ps1', 'server/control-pptx.test.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              throw "PowerShell syntax error in ${script}: $($errors[0].Message)"
+            }
+          }
+          if (Test-Path 'Registry::HKEY_CLASSES_ROOT\PowerPoint.Application') {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File server/control-pptx.test.ps1
+          } else {
+            Write-Host 'PowerPoint COM is not installed on this runner; skipping live PowerPoint integration test.'
+          }
+
+      - name: Clean previous release outputs
+        run: |
+          if (Test-Path -LiteralPath release) {
+            Remove-Item -LiteralPath release -Recurse -Force
+          }
+
+      - name: Build Windows NSIS installer (signed if certificate configured)
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK)) {
+            Write-Host 'Detected WIN_CSC_LINK secret: building signed installer...'
+            npm run desktop:pack
+          } else {
+            Write-Host 'No WIN_CSC_LINK secret configured: building unsigned installer with latest.yml & blockmap...'
+            npm run desktop:pack:unsigned
+          }
+
+      - name: Verify auto-update artifacts and generate SHA256
+        id: assets
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node scripts/prepare-release-assets.mjs --tag "$env:RELEASE_TAG"
+
+      - name: Generate release notes & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.assets.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.assets.outputs.version }}
+          INSTALLER_NAME: ${{ steps.assets.outputs.installer_name }}
+          INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
+          BLOCKMAP_PATH: ${{ steps.assets.outputs.blockmap_path }}
+          LATEST_YML_PATH: ${{ steps.assets.outputs.latest_yml_path }}
+          SHA256_PATH: ${{ steps.assets.outputs.sha256_path }}
+          SHA256_HASH: ${{ steps.assets.outputs.sha256 }}
+          IS_DRAFT: ${{ steps.meta.outputs.draft }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          $notesFile = Join-Path release 'release-notes.md'
+          $generated = ''
+          try {
+            $generated = gh api "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" `
+              -f "tag_name=$env:RELEASE_TAG" `
+              -f "target_commitish=$env:TARGET_SHA" `
+              --jq '.body'
+          } catch {
+            Write-Host "Fallback to default release notes: $_"
+          }
+
+          $checksumSection = @(
+            '',
+            '---',
+            '',
+            '### 📦 安裝檔驗證與高速下載',
+            ('- 安裝檔：`{0}`' -f $env:INSTALLER_NAME),
+            ('- SHA256：`{0}`' -f $env:SHA256_HASH)
+          ) -join "`n"
+
+          $body = if ([string]::IsNullOrWhiteSpace($generated)) {
+            "## ✨ $env:RELEASE_TAG 發布$checksumSection"
+          } else {
+            "$($generated.TrimEnd())$checksumSection"
+          }
+          [System.IO.File]::WriteAllText($notesFile, $body, [System.Text.UTF8Encoding]::new($false))
+
+          $files = @($env:INSTALLER_PATH, $env:BLOCKMAP_PATH, $env:LATEST_YML_PATH, $env:SHA256_PATH) | Where-Object { $_ }
+          $exists = $false
+          try {
+            gh release view $env:RELEASE_TAG *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            Write-Host "Release $env:RELEASE_TAG already exists, uploading assets with --clobber..."
+            gh release upload $env:RELEASE_TAG @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+          } else {
+            $createArgs = @(
+              'release', 'create', $env:RELEASE_TAG
+            ) + $files + @(
+              '--title', $env:RELEASE_TAG,
+              '--target', $env:TARGET_SHA,
+              '--notes-file', $notesFile
+            )
+            if ($env:IS_DRAFT -eq 'true') { $createArgs += '--draft' }
+            if ($env:IS_PRERELEASE -eq 'true') { $createArgs += '--prerelease' }
+            gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+
+      - name: Upload workflow release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lucky-night-windows-${{ steps.assets.outputs.tag }}
+          retention-days: 14
+          path: |
+            ${{ steps.assets.outputs.installer_path }}
+            ${{ steps.assets.outputs.blockmap_path }}
+            ${{ steps.assets.outputs.latest_yml_path }}
+            ${{ steps.assets.outputs.sha256_path }}
+            release/release-notes.md
+
+  deploy-site:
+    name: Deploy Landing Site & Auto-Update Mirror (price.likeasuka.icu)
+    needs: release-windows
+    if: needs.release-windows.outputs.draft != 'true' && needs.release-windows.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download built Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: lucky-night-windows-${{ needs.release-windows.outputs.tag }}
+          path: release
+
+      - name: Build static landing site & release.json
+        env:
+          RELEASE_VERSION: ${{ needs.release-windows.outputs.version }}
+          RELEASE_NAME: ${{ needs.release-windows.outputs.tag }} 正式版
+          SHA256_HASH: ${{ needs.release-windows.outputs.sha256 }}
+          INSTALLER_SIZE: ${{ needs.release-windows.outputs.size }}
+          RELEASE_NOTES_FILE: release/release-notes.md
+        run: node scripts/build-site.mjs
+
+      - name: Sync landing site & update files to server via SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_TARGET_DIR }}
+          INSTALLER_NAME: ${{ needs.release-windows.outputs.installer_name }}
+          RELEASE_VERSION: ${{ needs.release-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::warning::未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY Secrets，已跳過推送至 /www/wwwroot/price.likeasuka.icu。"
+            exit 0
+          fi
+
+          PORT="${DEPLOY_PORT:-22}"
+          TARGET="${DEPLOY_TARGET_DIR:-/www/wwwroot/price.likeasuka.icu}"
+
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          SSH_OPTS="-i $KEY_FILE -p $PORT -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20"
+          RSYNC_SSH="ssh $SSH_OPTS"
+
+          # 1. 確保目標目錄存在（不動寶塔 .well-known / .user.ini 等檔案）
+          ssh $SSH_OPTS "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${TARGET}/assets' '${TARGET}/updates'"
+
+          # 2. 先上傳安裝檔、差分清單與 SHA256（大檔案就緒前不切換 latest.yml）
+          rsync -avz --partial --progress -e "$RSYNC_SSH" \
+            "release/${INSTALLER_NAME}" \
+            "release/${INSTALLER_NAME}.blockmap" \
+            "release/${INSTALLER_NAME}.sha256" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/updates/"
+
+          # 3. 原子替換 latest.yml，避免用戶端讀到半截檔案
+          rsync -avz -e "$RSYNC_SSH" \
+            "release/latest.yml" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/updates/.latest.yml.tmp"
+          ssh $SSH_OPTS "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "mv -f '${TARGET}/updates/.latest.yml.tmp' '${TARGET}/updates/latest.yml'"
+
+          # 4. 同步官網靜態頁面與 release.json（不刪除目錄外隱藏檔案與 updates/）
+          rsync -avz -e "$RSYNC_SSH" \
+            site-dist/index.html \
+            site-dist/release.json \
+            site-dist/favicon.png \
+            site-dist/apple-touch-icon.png \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/"
+          rsync -avz --delete -e "$RSYNC_SSH" \
+            site-dist/assets/ \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/assets/"
+
+          # 5. 清理 updates/ 下超過最近 3 個版本的舊安裝檔，防止佔滿伺服器磁碟
+          ssh $SSH_OPTS "${DEPLOY_USER}@${DEPLOY_HOST}" "bash -s" -- "$TARGET" << 'EOF'
+          set -euo pipefail
+          UPDATES_DIR="$1/updates"
+          cd "$UPDATES_DIR"
+          mapfile -t EXES < <(ls -1t LuckyNight-Setup-*.exe 2>/dev/null || true)
+          if [ "${#EXES[@]}" -gt 3 ]; then
+            for old in "${EXES[@]:3}"; do
+              echo "Removing old release package: $old"
+              rm -f -- "$old" "${old}.blockmap" "${old}.sha256"
+            done
+          fi
+          EOF
+
+          # 6. 線上探活驗證
+          echo "Verifying live endpoint https://price.likeasuka.icu/updates/latest.yml ..."
+          if curl -fsSL --max-time 20 "https://price.likeasuka.icu/updates/latest.yml?t=$(date +%s)" | grep -q "version: ${RELEASE_VERSION}"; then
+            echo "✓ 官網自動更新源已生效：v${RELEASE_VERSION}"
+          else
+            echo "::warning::站點檔案已上傳，但外網 HTTPS 探活未立即符合 v${RELEASE_VERSION}，請核對域名解析、SSL 或 Nginx 快取策略。"
+          fi

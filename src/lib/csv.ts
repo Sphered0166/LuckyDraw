@@ -1,0 +1,248 @@
+import type { Person, WinRecord } from '../store/types'
+import { nameKey, normalizeZone, parseZones, zonesOf } from './zones.ts'
+import { shortId } from './random.ts'
+
+/**
+ * 逐行解析：支援半形逗號 / 全形逗號 / Tab 分隔，支援雙引號包裹欄位。
+ * 與原版行為保持一致，額外容忍全形逗號。
+ */
+export function parseLine(line: string): string[] {
+  const fields: string[] = []
+  let part = ''
+  let quoted = false
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (c === '"') {
+      if (quoted && line[i + 1] === '"') {
+        part += '"'
+        i++
+      } else {
+        quoted = !quoted
+      }
+    } else if (!quoted && (c === ',' || c === '，' || c === '\t')) {
+      fields.push(part.trim())
+      part = ''
+    } else {
+      part += c
+    }
+  }
+  fields.push(part.trim())
+  return fields
+}
+
+export type ImportResult = {
+  /** 要新增的人 */
+  people: Person[]
+  added: number
+  /** 已在名單中或檔案內重複、合併成同一人的筆數 */
+  merged: number
+  /** 現有人員更新後的分區（工號 → 所有分區），只包含有變更的人 */
+  zones: Map<string, string[]>
+  /** 工號相同但姓名不同，無法判斷是誰，未匯入 */
+  conflicts: string[]
+  /** 沒有工號，而名單中有多位同名同部門的人，未匯入 */
+  ambiguous: string[]
+}
+
+export type ImportOptions = {
+  /** 這份名單所屬的分區；空字串代表不分區 */
+  zone?: string
+  /** true = 以這份名單取代現有人員原本的分區；false = 保留原有分區再加上新的 */
+  replaceZones?: boolean
+}
+
+/* ------------------------------------------------------------------ */
+/* 表頭識別                                                             */
+/* ------------------------------------------------------------------ */
+
+type Column = 'name' | 'dept' | 'id' | 'zone'
+
+/**
+ * 表頭別名。Excel 匯出的名單表頭五花八門，這裡只收高頻寫法。
+ * 被識別到以後整行跳過，同時用它決定後面各列的順序。
+ */
+const HEADER_ALIASES: Record<string, Column> = {
+  姓名: 'name', 名字: 'name', 員工姓名: 'name', 人員姓名: 'name', 員工: 'name', 名稱: 'name',
+  中文姓名: 'name', 同仁姓名: 'name', 同仁: 'name',
+  name: 'name', username: 'name',
+  部門: 'dept', 所屬部門: 'dept', 科室: 'dept', 單位: 'dept', 部門名稱: 'dept',
+  部門別: 'dept', 單位名稱: 'dept', 處室: 'dept',
+  dept: 'dept', department: 'dept',
+  工號: 'id', 員工工號: 'id', 員工編號: 'id', 員編: 'id', 編號: 'id', 序號: 'id', 帳號: 'id', 職工編號: 'id',
+  id: 'id', no: 'id', code: 'id',
+  分區: 'zone', 名單分區: 'zone', 人員分區: 'zone', 抽獎分區: 'zone', 分組: 'zone', 抽獎分組: 'zone', zone: 'zone',
+  // 相容簡體中文表頭
+  分区: 'zone', 分组: 'zone',
+  员工姓名: 'name', 人员姓名: 'name', 员工: 'name', 名称: 'name',
+  部门: 'dept', 所属部门: 'dept', 单位: 'dept', 部门名称: 'dept',
+  工号: 'id', 员工工号: 'id', 员工编号: 'id', 编号: 'id', 序号: 'id', 账号: 'id',
+}
+
+/** 表頭單元格正規化：去空白、去下劃線、統一小寫 */
+const normalizeHeader = (cell: string) => cell.trim().toLowerCase().replace(/[\s_\-/]+/g, '')
+
+type ColumnMap = Record<Column, number>
+
+/**
+ * 嘗試把一行當表頭解析。
+ * 要求至少命中 2 個已知列名、且必須包含姓名列——否則可能只是某個員工
+ * 恰好叫「說明」「部門」之類的詞，誤判成表頭會直接吞掉一個真人。
+ */
+function detectHeader(fields: readonly string[]): ColumnMap | null {
+  const found: Partial<Record<Column, number>> = {}
+  let hits = 0
+  for (let i = 0; i < fields.length; i++) {
+    const col = HEADER_ALIASES[normalizeHeader(fields[i] ?? '')]
+    if (!col || found[col] !== undefined) continue
+    found[col] = i
+    hits++
+  }
+  if (hits < 2 || found.name === undefined) return null
+  return { name: found.name, dept: found.dept ?? -1, id: found.id ?? -1, zone: found.zone ?? -1 }
+}
+
+/**
+ * 解析名單文字，並與現有名單合併去重複。
+ *
+ * 列的取法分兩種：
+ * - 首行被識別為表頭 → 按表頭給出的列序取值，順序任意（Excel 裡工號在前很常見）
+ * - 沒識別到表頭 → 退回固定順序「姓名,部門,工號」，部門與工號可省略
+ *   （分區只從表頭辨識，不猜第四欄是什麼）
+ *
+ * 同一個人的判斷：
+ * - 有工號：工號相同且姓名相同。容許 Excel 去掉開頭的 0、全形半形與大小寫差異
+ * - 沒工號：姓名與部門都相同
+ * 同一人出現在多個分區的名單時只保留一筆，分區合併；否則他在「不分區」抽獎時機會會加倍。
+ */
+export function parsePeople(raw: string, existing: readonly Person[], options: ImportOptions = {}): ImportResult {
+  type Entry = { person: Person; zones: Set<string>; isNew: boolean; replaced: boolean }
+  const byId = new Map<string, Entry>()
+  const byLooseId = new Map<string, Entry>()
+  const byName = new Map<string, Entry[]>()
+  const looseId = (id: string, name: string) => `${nameKey(id).replace(/^0+(?=\d+$)/, '')}|${nameKey(name)}`
+  const nameDept = (name: string, dept: string) => `${nameKey(name)}|${nameKey(dept)}`
+  const register = (entry: Entry) => {
+    const { id, name, dept } = entry.person
+    byId.set(id, entry)
+    byLooseId.set(looseId(id, name), entry)
+    const key = nameDept(name, dept)
+    byName.set(key, [...(byName.get(key) ?? []), entry])
+  }
+  for (const person of existing) register({ person, zones: new Set(zonesOf(person)), isNew: false, replaced: false })
+
+  const targetZone = normalizeZone(options.zone)
+  const conflicts: string[] = []
+  const ambiguous: string[] = []
+  const created: Entry[] = []
+  let merged = 0
+  let header: ColumnMap | null = null
+  let headerChecked = false
+
+  for (const line of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const fields = parseLine(line)
+
+    // 只在第一個非空行判斷表頭，避免把中間某行資料誤當表頭
+    if (!headerChecked) {
+      headerChecked = true
+      const detected = detectHeader(fields)
+      if (detected) {
+        header = detected
+        continue
+      }
+    }
+
+    const name = ((header ? fields[header.name] : fields[0]) ?? '').trim().slice(0, 30)
+    const dept = ((header ? fields[header.dept] : fields[1]) ?? '').trim().slice(0, 40)
+    const id = ((header ? fields[header.id] : fields[2]) ?? '').trim().slice(0, 60)
+    if (!name) continue
+    // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
+    if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
+
+    const rowZones = header && header.zone >= 0 ? parseZones(fields[header.zone] ?? '') : []
+    if (targetZone && !rowZones.includes(targetZone)) rowZones.push(targetZone)
+
+    let entry: Entry | undefined
+    if (id) {
+      entry = byId.get(id)
+      if (entry && nameKey(entry.person.name) !== nameKey(name)) {
+        conflicts.push(`${id} ${entry.person.name}／${name}`)
+        continue
+      }
+      entry ??= byLooseId.get(looseId(id, name))
+    } else {
+      const same = byName.get(nameDept(name, dept)) ?? []
+      if (same.length > 1) {
+        ambiguous.push(dept ? `${name}（${dept}）` : name)
+        continue
+      }
+      entry = same[0]
+    }
+
+    if (entry) {
+      merged++
+      // 取代模式：第一次遇到現有人員時先清掉原本的分區，同檔案內後續的列再累加
+      const hasZoneInfo = Boolean(targetZone) || Boolean(header && header.zone >= 0)
+      if (options.replaceZones && hasZoneInfo && !entry.isNew && !entry.replaced) entry.zones.clear()
+      entry.replaced = true
+      for (const zone of rowZones) entry.zones.add(zone)
+      continue
+    }
+    entry = { person: { id: id || shortId(), name, dept }, zones: new Set(rowZones), isNew: true, replaced: true }
+    register(entry)
+    created.push(entry)
+  }
+
+  const zones = new Map<string, string[]>()
+  for (const { person, zones: next, isNew } of byId.values()) {
+    const old = zonesOf(person)
+    if (!isNew && (next.size !== old.length || old.some((z) => !next.has(z)))) zones.set(person.id, [...next])
+  }
+  const people = created.map(({ person, zones: own }) => (own.size ? { ...person, zones: [...own] } : person))
+  return { people, added: people.length, merged, zones, conflicts, ambiguous }
+}
+
+/** 生成示範名單：300 人，20 個姓氏 × 15 個名字，輪轉分配 5 個部門 */
+export function demoPeople(count = 300): Person[] {
+  const surnames = [...'陳林王李張劉黃吳周徐孫胡朱高何郭馬羅梁宋']
+  const given = [
+    '子涵', '嘉怡', '宇軒', '雨桐', '浩然', '思遠', '欣悅', '一諾', '明哲', '梓萱',
+    '晨曦', '俊傑', '詩涵', '志遠', '佳寧',
+  ]
+  const depts = ['市場部', '研發部', '行政部', '營運部', '銷售部']
+  return Array.from({ length: count }, (_, i) => ({
+    id: String(i + 1).padStart(4, '0'),
+    name: surnames[i % 20] + given[Math.floor(i / 20) % given.length],
+    dept: depts[i % depts.length],
+  }))
+}
+
+const csvCell = (value: unknown) =>
+  '"' + String(value ?? '').replace(/^[=+@-]/, "'$&").replace(/"/g, '""') + '"'
+
+export function recordsToCsv(records: readonly WinRecord[]): string {
+  const rows: (string | number)[][] = [
+    ['姓名', '部門', '工號', '獎項', '獎品', '輪次', '中獎時間', '場次'],
+    ...records.map((r) => [
+      r.person.name,
+      r.person.dept,
+      r.person.id,
+      r.prizeName,
+      r.gift,
+      r.round,
+      new Date(r.time).toLocaleString('zh-TW'),
+      r.relayTitle ?? '一般抽獎',
+    ]),
+  ]
+  return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+}
+
+export function downloadCsv(records: readonly WinRecord[], filename = '年會中獎名單.csv') {
+  const blob = new Blob([recordsToCsv(records)], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

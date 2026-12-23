@@ -1,0 +1,232 @@
+import type { LotteryData, Person, Prize, WinRecord } from '../store/types'
+import type { RelayInput, RelayPlan, RelayView } from '../store/relay'
+import { authHeaders, getStoredRemoteToken } from './remoteAuth'
+
+export {
+  authenticateRemote,
+  eventsUrl,
+  extractUrlToken,
+  fetchRemoteInfo,
+  getStoredRemoteToken,
+  setStoredRemoteToken,
+  updateRemoteConfig,
+  type RemoteAddress,
+  type RemoteDevice,
+  type RemoteInfo,
+} from './remoteAuth'
+
+/**
+ * 後端 API 封裝
+ * 服務由本地 Node 程序提供（開發時掛在 Vite dev server 上，生產時是獨立服務），
+ * 所以這裡用相對路徑，天然同源，不需要配代理。
+ */
+
+export type RemoteState = {
+  people?: Person[]
+  prizes?: Prize[]
+  records?: WinRecord[]
+  settings?: Partial<LotteryData>
+  rev?: number
+  updatedAt?: number
+  /** 帶 since 查詢且沒有變更時為 true，不含其他資料 */
+  unchanged?: boolean
+}
+
+/** appendRecords：只送新增的中獎記錄，由伺服器併入 */
+export type StatePatch = RemoteState & { appendRecords?: WinRecord[] }
+
+export type SaveResult = {
+  rev: number
+  updatedAt: number
+  recordsTotal?: number
+  /** 別台裝置已先開出結果的輪次，這次送出的同輪記錄沒有採用 */
+  conflictRounds?: string[]
+}
+
+export type UploadedAsset = {
+  id: string
+  url: string
+  size: number
+  mimeType: string
+}
+
+export type HealthInfo = {
+  ok: boolean
+  storage?: string
+  dataDir?: string
+  build?: string
+  isLocal?: boolean
+  authorized?: boolean
+  remoteEnabled?: boolean
+  /** 配對碼正確，但電腦鎖定了別支手機 */
+  locked?: boolean
+  /** 這支手機的 4 碼代號 */
+  deviceId?: string
+}
+
+/** null = 還沒探測過 */
+let apiReady: boolean | null = null
+
+export async function fetchHealth(): Promise<HealthInfo | null> {
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store', headers: authHeaders() })
+    if (!res.ok) return null
+    const data = (await res.json()) as HealthInfo
+    apiReady = data?.storage === 'json'
+    return data
+  } catch {
+    apiReady = false
+    return null
+  }
+}
+
+export async function detectApi(force = false): Promise<boolean> {
+  if (apiReady !== null && !force) return apiReady
+  const health = await fetchHealth()
+  return health?.storage === 'json'
+}
+
+export function isApiReady(): boolean {
+  return apiReady === true
+}
+
+export async function postLiveMessage(msg: unknown): Promise<boolean> {
+  try {
+    const res = await fetch('/api/live', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(msg),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function fetchState(since?: number): Promise<RemoteState | null> {
+  try {
+    const res = await fetch(since === undefined ? '/api/state' : `/api/state?since=${since}`, { cache: 'no-store', headers: authHeaders() })
+    if (!res.ok) return null
+    return (await res.json()) as RemoteState
+  } catch {
+    return null
+  }
+}
+
+export async function patchState(patch: StatePatch): Promise<SaveResult | null> {
+  try {
+    const res = await fetch('/api/state', {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(patch),
+    })
+    if (!res.ok) return null
+    return (await res.json()) as SaveResult
+  } catch {
+    return null
+  }
+}
+
+export async function fetchRelay(fresh = false): Promise<RelayView | null> {
+  try {
+    const res = await fetch(fresh ? '/api/relay?fresh=1' : '/api/relay', { cache: 'no-store', headers: authHeaders() })
+    return res.ok ? ((await res.json()) as RelayView) : null
+  } catch {
+    return null
+  }
+}
+
+/** stale：別台裝置已先操作，這次沒有生效 */
+export type RelayResult = { view?: RelayView; error?: string; stale?: boolean }
+
+const relayRequest = (body: object) =>
+  fetch('/api/relay', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+  })
+
+export async function postRelay(body: RelayInput & { action: string; expect: number }): Promise<RelayResult> {
+  try {
+    const res = await relayRequest(body)
+    const data = await res.json()
+    return res.ok ? { view: data as RelayView } : { view: data.state, error: data.error || '接力抽獎操作失敗', stale: res.status === 409 }
+  } catch {
+    return { error: '連不到抽獎服務，請檢查網路後再按一次' }
+  }
+}
+
+export async function previewRelay(input: RelayInput): Promise<RelayPlan | null> {
+  try {
+    const res = await relayRequest({ action: 'preview', ...input })
+    return res.ok ? ((await res.json()) as RelayPlan) : null
+  } catch {
+    return null
+  }
+}
+
+/** 以原始請求體上傳檔案，避免 multipart 解析開銷 */
+export async function uploadAssetFile(file: File): Promise<UploadedAsset | null> {
+  try {
+    const res = await fetch(`/api/assets?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': file.type || 'application/octet-stream' }),
+      body: file,
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as UploadedAsset & { ok?: boolean }
+    return { id: data.id, url: data.url, size: data.size, mimeType: data.mimeType }
+  } catch {
+    return null
+  }
+}
+
+export async function uploadPresentation(file: File): Promise<{ slideAssetIds: string[]; pptxAssetId: string }> {
+  const res = await fetch(`/api/presentations?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }),
+    body: file,
+  })
+  const result = await res.json() as { slideAssetIds?: string[]; pptxAssetId?: string; error?: string }
+  if (!res.ok || !Array.isArray(result.slideAssetIds) || !result.pptxAssetId) {
+    throw new Error(result.error || 'PPTX 匯入失敗')
+  }
+  return { slideAssetIds: result.slideAssetIds, pptxAssetId: result.pptxAssetId }
+}
+
+export type PresentationAction = 'start' | 'goto' | 'next' | 'previous' | 'pause' | 'stop' | 'status'
+export type PresentationStatus = { running: boolean; slide: number; count: number; clickIndex?: number; clickCount?: number }
+
+export async function setDisplayTarget(target: 'stage' | 'slides'): Promise<void> {
+  const res = await fetch('/api/display-target', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ target }),
+  })
+  if (!res.ok) throw new Error('投影視窗切換失敗，請檢查本地服務')
+}
+
+export async function controlPresentation(action: PresentationAction, assetId: string, page?: number, range?: { start: number; end: number }): Promise<PresentationStatus> {
+  const res = await fetch('/api/presentation-control', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ action, assetId, page, rangeStart: range?.start, rangeEnd: range?.end }),
+  })
+  const result = await res.json() as PresentationStatus & { error?: string }
+  if (!res.ok) throw new Error(result.error || 'PowerPoint 放映操作失敗')
+  return result
+}
+
+export async function deleteAssetFile(id: string): Promise<void> {
+  try {
+    await fetch(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() })
+  } catch {
+    /* 資源已不存在時忽略 */
+  }
+}
+
+export function apiAssetUrl(id: string): string {
+  const base = `/api/assets/${encodeURIComponent(id)}`
+  const token = getStoredRemoteToken()
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base
+}

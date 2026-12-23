@@ -1,0 +1,127 @@
+name: Deploy Landing Site (price.likeasuka.icu)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'scripts/build-site.mjs'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: true
+
+jobs:
+  deploy-site-only:
+    name: Build & Sync Static Landing Site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch latest published release metadata & build site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node --input-type=module - << 'EOF'
+          import fs from 'node:fs'
+          import { buildSite } from './scripts/build-site.mjs'
+
+          const headers = {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'LuckyNight-Site-Deploy',
+            ...(process.env.GH_TOKEN ? { Authorization: `Bearer ${process.env.GH_TOKEN}` } : {}),
+          }
+
+          let version = ''
+          let name = ''
+          let notes = ''
+          let sha256 = ''
+          let size = 0
+          let releaseDate = ''
+
+          try {
+            const res = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/releases/latest`, { headers })
+            if (res.ok) {
+              const rel = await res.json()
+              version = String(rel.tag_name || '').replace(/^v/i, '')
+              name = rel.name || ''
+              notes = rel.body || ''
+              releaseDate = rel.published_at || ''
+              const assets = Array.isArray(rel.assets) ? rel.assets : []
+              const exeAsset = assets.find((a) => /^LuckyNight-Setup-.*\.exe$/i.test(a.name))
+              const shaAsset = assets.find((a) => /^LuckyNight-Setup-.*\.exe\.sha256$/i.test(a.name))
+              if (exeAsset) size = Number(exeAsset.size) || 0
+              if (shaAsset?.browser_download_url) {
+                const shaRes = await fetch(shaAsset.browser_download_url, { headers: { 'User-Agent': 'LuckyNight-Site-Deploy' } })
+                if (shaRes.ok) {
+                  const text = (await shaRes.text()).trim()
+                  const m = text.match(/^[a-fA-F0-9]{64}/)
+                  if (m) sha256 = m[0].toLowerCase()
+                }
+              }
+            }
+          } catch (err) {
+            console.warn('讀取 GitHub Latest Release 失敗，將使用 package.json 版本建置：', err)
+          }
+
+          const { outDir, metadata } = buildSite({
+            version,
+            name,
+            notes,
+            sha256,
+            size,
+            releaseDate,
+          })
+          console.log('Built site:', outDir, 'for v' + metadata.version)
+          EOF
+
+      - name: Sync static landing site to server via SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_TARGET_DIR }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::warning::未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY Secrets，已跳過推送至 /www/wwwroot/price.likeasuka.icu。"
+            exit 0
+          fi
+
+          PORT="${DEPLOY_PORT:-22}"
+          TARGET="${DEPLOY_TARGET_DIR:-/www/wwwroot/price.likeasuka.icu}"
+
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          SSH_OPTS="-i $KEY_FILE -p $PORT -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20"
+          RSYNC_SSH="ssh $SSH_OPTS"
+
+          ssh $SSH_OPTS "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${TARGET}/assets'"
+
+          rsync -avz -e "$RSYNC_SSH" \
+            site-dist/index.html \
+            site-dist/release.json \
+            site-dist/favicon.png \
+            site-dist/apple-touch-icon.png \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/"
+          rsync -avz --delete -e "$RSYNC_SSH" \
+            site-dist/assets/ \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${TARGET}/assets/"
+
+          echo "✓ 引導站靜態檔案已同步至 ${TARGET}"

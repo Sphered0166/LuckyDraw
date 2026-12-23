@@ -1,0 +1,1177 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Link } from 'react-router-dom'
+import { useStore, roundCount, prizeLimit } from '../store/useStore'
+import { useLive } from '../store/live'
+import { useRelaySession, useRelaySync } from '../store/relay'
+import { usePool, useCurrentPrize, useEffectiveBatch, useUsedCounts } from '../hooks/useLottery'
+import { useAssetUrl } from '../hooks/useAssetUrl'
+import { useBgm } from '../hooks/useBgm'
+import { reloadFromSource, useStorage } from '../lib/persist'
+import { activeFlowStep } from '../lib/flow'
+import { eventsUrl, setDisplayTarget } from '../lib/api'
+import { backgroundStyle } from '../lib/theme'
+import { playSfx, unlockAudio } from '../lib/audio'
+import { sample } from '../lib/random'
+import { RelayArena } from '../components/RelayArena'
+import { EmptySeat, PersonCard } from '../components/PersonCard'
+import { Confetti, type ConfettiTier } from '../components/Confetti'
+import { BUILTIN_EFFECT_VIDEOS, effectivePrizeTier, resolvePrizeEffect } from '../lib/prizeEffect'
+import { computeStageWallLayout, type StageWallLayout } from '../lib/stageLayout'
+import { toast } from '../components/Toast'
+import { giftLabel, winnerOf } from '../lib/gifts'
+import type { Person, Winner } from '../store/types'
+
+const MEDALS = ['✧', '♔', '✦', '◇']
+
+function wallStyleFromLayout(layout: StageWallLayout | null): CSSProperties | undefined {
+  if (!layout) return undefined
+  return {
+    '--avatar-size': `${layout.avatarSize}px`,
+    '--card-width': `${layout.cardWidth}px`,
+    '--wall-gap-x': `${layout.gapX}px`,
+    '--wall-gap-y': `${layout.gapY}px`,
+    '--dept-font-size': `${layout.deptFontSize}px`,
+    '--id-font-size': `${layout.idFontSize}px`,
+    '--gift-font-size': `${layout.giftFontSize}px`,
+    '--dept-margin-top': `${layout.deptMarginTop}px`,
+    maxWidth: `${layout.wallMaxWidth}px`,
+  } as CSSProperties
+}
+
+/**
+ * 席位密度分檔。閾值與 stage.css 裡的 `--avatar-size` 檔位是同一套，改一邊必須改另一邊。
+ * 目標：30 人（三等獎滿額）排成 3 行 × 每行 10 個。
+ */
+function densityOf(n: number): 'l' | 'm' | 's' | 'xs' | 'xxs' {
+  if (n <= 6) return 'l'
+  if (n <= 12) return 'm'
+  if (n <= 20) return 's'
+  if (n <= 36) return 'xs'
+  return 'xxs'
+}
+
+export default function StagePage() {
+  /* ---------------- 資料 ---------------- */
+  const copy = useStore((s) => s.copy)
+  const prizes = useStore((s) => s.prizes)
+  const records = useStore((s) => s.records)
+  const people = useStore((s) => s.people)
+  const background = useStore((s) => s.background)
+  const draw = useStore((s) => s.draw)
+  const audio = useStore((s) => s.audio)
+  const batch = useStore((s) => s.batch)
+  const flow = useStore((s) => s.flow)
+  const selectedPrizeId = useStore((s) => s.selectedPrizeId)
+  const setSelectedPrize = useStore((s) => s.setSelectedPrize)
+  const stepBatch = useStore((s) => s.stepBatch)
+  const updateDraw = useStore((s) => s.updateDraw)
+  const syncBatchToPrize = useStore((s) => s.syncBatchToPrize)
+
+  const usedCounts = useUsedCounts()
+  const prize = useCurrentPrize()
+  const pool = usePool(prize)
+  const effectiveBatch = useEffectiveBatch()
+
+  /* ---------------- 即時會話 ---------------- */
+  const init = useLive((s) => s.init)
+  const phase = useLive((s) => s.snapshot.phase)
+  const snapshot = useLive((s) => s.snapshot)
+  const peers = useLive((s) => s.peers)
+  const startDraw = useLive((s) => s.startDraw)
+  const stopDraw = useLive((s) => s.stopDraw)
+  const resetLive = useLive((s) => s.resetLive)
+  const storageMode = useStorage((s) => s.mode)
+  const flowStep = activeFlowStep(flow)
+
+  useEffect(() => init('stage'), [init])
+  useRelaySync()
+  const relay = useRelaySession()
+
+  // 同機清空由會話廣播即時送達；跨裝置由 SSE 通知，輪詢資料變化作為斷線備援。
+  useEffect(() => {
+    if (storageMode !== 'json' || typeof EventSource === 'undefined') return
+    const source = new EventSource(eventsUrl())
+    const onClear = () => resetLive()
+    const onFlow = () => { void reloadFromSource() }
+    source.addEventListener('records-cleared', onClear)
+    source.addEventListener('flow-changed', onFlow)
+    return () => {
+      source.removeEventListener('records-cleared', onClear)
+      source.removeEventListener('flow-changed', onFlow)
+      source.close()
+    }
+  }, [storageMode, resetLive])
+
+  const previousRecordCount = useRef(records.length)
+  useEffect(() => {
+    if (previousRecordCount.current > 0 && records.length === 0 && phase !== 'idle') resetLive()
+    previousRecordCount.current = records.length
+  }, [records.length, phase, resetLive])
+
+  // 遺漏 SSE / 剛開啟舊頁面時，揭曉態必須能在記錄裡找到對應輪次。
+  // 留出同步視窗，避免遠端開獎訊息比 JSON 記錄先到時誤判。
+  useEffect(() => {
+    if (phase !== 'done' || records.some((r) => r.round === snapshot.roundId)) return
+    const timer = setTimeout(() => {
+      const live = useLive.getState().snapshot
+      const savedRecords = useStore.getState().records
+      if (live.phase === 'done' && !savedRecords.some((r) => r.round === live.roundId)) resetLive()
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [phase, records, snapshot.roundId, resetLive])
+
+  /* ---------------- 背景音樂 ---------------- */
+  const bgm = useBgm(flowStep?.kind === 'slides' || flowStep?.kind === 'interlude')
+  const bgUrl = useAssetUrl(background.imageAssetId)
+
+  /* ---------------- 滾動名單 ---------------- */
+  // 滾動畫面只能出現有資格抽「正在抽的那個獎項」的人
+  const rollingPrize = useMemo(
+    () => prizes.find((p) => p.id === snapshot.prizeId) ?? prize,
+    [prizes, snapshot.prizeId, prize],
+  )
+  const rollingPool = usePool(rollingPrize)
+  const [rollingNames, setRollingNames] = useState<Person[]>([])
+
+  useEffect(() => {
+    if (phase === 'rolling') {
+      const n = Math.min(snapshot.batch, rollingPool.length)
+      if (n <= 0) {
+        setRollingNames([])
+        return
+      }
+
+      /*
+        每個間隔換一批全新的、互不重複的人名。
+        曾經為了「不讓整面牆集體閃」改成每 tick 只翻 1/3，結果每張卡要三個間隔
+        才換一次，觀感明顯變慢 —— 那個折中撤掉了。
+        「花眼」的真根因是入場動畫被反覆重啟（見下面 key={i} 的註釋），與換人節奏無關。
+      */
+      const tick = () => setRollingNames(sample(rollingPool, n))
+      tick()
+      const id = setInterval(tick, Math.max(40, draw.rollInterval))
+
+      return () => clearInterval(id)
+    }
+    if (phase === 'done') {
+      // 揭曉態直接從 snapshot.winners 派生展示名單，不再觸發額外一次 setState 重渲染
+      return
+    }
+    // 待機：不預告待抽人員，席位交給「虛位以待」或已抽完獎項的回看名單渲染
+    setRollingNames([])
+  }, [phase, rollingPool, snapshot.batch, draw.rollInterval, effectiveBatch])
+
+  /* ---------------- 滾動音效 ---------------- */
+  const sfxTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  useEffect(() => {
+    if (sfxTimer.current) {
+      clearInterval(sfxTimer.current)
+      sfxTimer.current = null
+    }
+    if (phase !== 'rolling') return
+    if (!audio.sfxEnabled || !draw.soundOnDraw || audio.rollSfx === 'none') return
+    // 抽獎過程太密集會刺耳，限速到 ~150ms 一次
+    sfxTimer.current = setInterval(() => playSfx(audio.rollSfx, audio.sfxVolume * 0.55), 150)
+    return () => {
+      if (sfxTimer.current) clearInterval(sfxTimer.current)
+      sfxTimer.current = null
+    }
+  }, [phase, audio.sfxEnabled, audio.rollSfx, audio.sfxVolume, draw.soundOnDraw])
+
+  /* ---------------- 中獎灑金 ---------------- */
+  const [confetti, setConfetti] = useState<{ key: number; tier: ConfettiTier }>({ key: 0, tier: 'normal' })
+  const latestTierRef = useRef<ConfettiTier>('normal')
+  const activePrizeObj = (phase !== 'idle' && snapshot.prizeId
+    ? prizes.find((p) => p.id === snapshot.prizeId)
+    : prize) ?? prize
+  latestTierRef.current = effectivePrizeTier(activePrizeObj)
+
+  useEffect(() => {
+    if (phase === 'done') {
+      setConfetti((prev) => ({ key: prev.key + 1, tier: latestTierRef.current }))
+    }
+  }, [phase, snapshot.roundId])
+
+  /* ---------------- 全螢幕 ---------------- */
+  const pageRef = useRef<HTMLDivElement>(null)
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await pageRef.current?.requestFullscreen()
+    } catch {
+      toast('目前視窗不支援全螢幕，請在獨立瀏覽器視窗開啟')
+    }
+  }, [])
+
+  useEffect(() => {
+    const onRemote = () => void toggleFullscreen()
+    window.addEventListener('lucky-night:fullscreen', onRemote)
+    return () => window.removeEventListener('lucky-night:fullscreen', onRemote)
+  }, [toggleFullscreen])
+
+  /* ---------------- 快捷鍵 ---------------- */
+  const canDraw = effectiveBatch > 0
+  const [stopReady, setStopReady] = useState(false)
+  const [autoStopLeft, setAutoStopLeft] = useState(0)
+
+  useEffect(() => {
+    if (phase !== 'rolling') {
+      setStopReady(false)
+      setAutoStopLeft(0)
+      return
+    }
+    const startedAt = Date.now()
+    const unlock = setTimeout(() => setStopReady(true), 900)
+    if (draw.autoStopSeconds <= 0) return () => clearTimeout(unlock)
+    const update = () => setAutoStopLeft(Math.max(0, Math.ceil(draw.autoStopSeconds - (Date.now() - startedAt) / 1000)))
+    update()
+    const countdown = setInterval(update, 200)
+    return () => {
+      clearTimeout(unlock)
+      clearInterval(countdown)
+    }
+  }, [phase, snapshot.roundId, draw.autoStopSeconds])
+
+  /**
+   * 抽不了的**具體原因**。
+   *
+   * 之前抽不了時按鈕只是變灰、文字仍寫著「繼續抽獎」，在大螢幕上看起來就像
+   * 「抽獎被中斷了」—— 投影現場沒人會去翻管理端，原因必須直接寫在按鈕上。
+   */
+  const blockReason = useMemo(() => {
+    if (canDraw) return ''
+    if ((usedCounts[prize.id] ?? 0) >= prizeLimit(prize)) return '本獎項已抽完'
+    if (pool.length === 0) return prize.zones ? '沒有可參加此獎項的人' : '所有人都已中過獎'
+    return '本輪名額已用盡'
+  }, [canDraw, usedCounts, prize, pool.length])
+
+  const preparingDraw = useRef(false)
+  const handleDraw = useCallback(async () => {
+    unlockAudio()
+    if (phase === 'rolling') {
+      if (!stopReady) return
+      stopDraw()
+      return
+    }
+    if (!canDraw) {
+      toast(`${blockReason} · 可在管理端調大名額或切換獎項`)
+      return
+    }
+    if (preparingDraw.current) return
+    preparingDraw.current = true
+    try {
+      // 先存好並取得最新名單與記錄，避免用過期資料抽到已中獎的人
+      await reloadFromSource()
+      if (storageMode === 'json') await setDisplayTarget('stage')
+      startDraw()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '無法切換到抽獎大螢幕')
+    } finally { preparingDraw.current = false }
+  }, [phase, stopReady, canDraw, blockReason, startDraw, stopDraw, storageMode])
+
+  const selectPrize = useCallback((id: string) => {
+    if (phase === 'rolling') return
+    // 揭曉態切獎時先回到待機，避免中央獎項仍停留在上一輪。
+    if (phase === 'done') resetLive()
+    setSelectedPrize(id)
+  }, [phase, resetLive, setSelectedPrize])
+
+  const stepPrize = useCallback((delta: -1 | 1) => {
+    if (phase === 'rolling' || prizes.length < 2) return
+    const current = Math.max(0, prizes.findIndex((item) => item.id === selectedPrizeId))
+    const next = (current + delta + prizes.length) % prizes.length
+    selectPrize(prizes[next].id)
+  }, [phase, prizes, selectedPrizeId, selectPrize])
+
+  /* ---------------- 抽中後全螢幕名單狀態（同步派生，杜絕 rolling -> done 閃斷 1 幀解除安裝影片） ---------------- */
+  const [dismissedRoundId, setDismissedRoundId] = useState<string | null>(null)
+  const [manualShowcaseOpen, setManualShowcaseOpen] = useState(false)
+  const [showcasePage, setShowcasePage] = useState(0)
+
+  const closeShowcase = useCallback(() => {
+    setManualShowcaseOpen(false)
+    if (phase === 'done' && snapshot.roundId) {
+      setDismissedRoundId(snapshot.roundId)
+    }
+  }, [phase, snapshot.roundId])
+
+  const openShowcase = useCallback(() => {
+    setShowcasePage(0)
+    setDismissedRoundId(null)
+    setManualShowcaseOpen(true)
+  }, [])
+
+  // 切回待機或開始新一輪滾動時重設手動開啟態與分頁，不影響本輪滾動 -> 揭曉的無縫銜接
+  useEffect(() => {
+    if (phase === 'idle') {
+      setManualShowcaseOpen(false)
+      setDismissedRoundId(null)
+      setShowcasePage(0)
+    } else if (phase === 'rolling') {
+      setManualShowcaseOpen(false)
+      setShowcasePage(0)
+    } else if (phase === 'done') {
+      setShowcasePage(0)
+    }
+  }, [phase, snapshot.roundId])
+
+  useEffect(() => {
+    setManualShowcaseOpen(false)
+    setShowcasePage(0)
+  }, [selectedPrizeId])
+
+  const autoShowcaseForDone =
+    phase === 'done'
+    && snapshot.winners.length > 0
+    && dismissedRoundId !== snapshot.roundId
+  const showcaseOpen = autoShowcaseForDone || manualShowcaseOpen
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.matches('input,textarea,select') || target.isContentEditable)) return
+      if (target?.matches('button')) return
+      if (e.key.toLowerCase() === 'f' && !e.repeat) void toggleFullscreen()
+      if (relay) return // 其餘按鍵由接力抽獎畫面處理
+      if (e.key === 'Escape' && showcaseOpen && phase !== 'rolling') {
+        e.preventDefault()
+        closeShowcase()
+        return
+      }
+      if (e.key === 'Enter' && !showcaseOpen && !e.repeat) {
+        const hasStageWinners =
+          (phase === 'done' && snapshot.winners.length > 0)
+          || (phase === 'idle' && (usedCounts[prize.id] ?? 0) >= prizeLimit(prize) && records.some((r) => r.prizeId === prize.id))
+        if (hasStageWinners) {
+          e.preventDefault()
+          openShowcase()
+          return
+        }
+      }
+      if (e.code === 'Space') {
+        e.preventDefault()
+        if (!e.repeat) {
+          if (showcaseOpen && !canDraw) {
+            closeShowcase()
+          } else {
+            void handleDraw()
+          }
+        }
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (!e.repeat) stepPrize(e.key === 'ArrowUp' ? -1 : 1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [relay, handleDraw, stepPrize, toggleFullscreen, showcaseOpen, closeShowcase, openShowcase, canDraw, phase, snapshot.winners.length, usedCounts, prize, records])
+
+  /* ---------------- 派生展示值 ---------------- */
+  const displayPrize = useMemo(() => {
+    if (phase !== 'idle' && snapshot.prizeId) return prizes.find((p) => p.id === snapshot.prizeId) ?? prize
+    return prize
+  }, [phase, snapshot.prizeId, prizes, prize])
+
+  const remaining = Math.max(0, prizeLimit(displayPrize) - (usedCounts[displayPrize.id] ?? 0))
+
+  /** 目前展示獎項的歷史中獎名單（點回已抽完獎項時自動回顯，不再空白） */
+  const prizeWinners = useMemo(
+    () => records.filter((r) => r.prizeId === displayPrize.id).map(winnerOf),
+    [records, displayPrize.id],
+  )
+  const reviewingWinners = phase === 'idle' && remaining === 0 && prizeWinners.length > 0
+
+  const activeNames: Winner[] = phase === 'done' ? snapshot.winners : rollingNames
+
+  /** 名字牆上的席位數：待機回看時展示已中獎人數，否則等於本輪可抽人數 / 揭曉人數 */
+  const seats =
+    phase === 'idle'
+      ? reviewingWinners
+        ? prizeWinners.length
+        : effectiveBatch
+      : activeNames.length
+
+  const roundLabel = useMemo(() => {
+    if (reviewingWinners) return `已揭曉 ${prizeWinners.length} 人`
+    const n = phase === 'done' && snapshot.roundIndex > 0 ? snapshot.roundIndex : roundCount(records) + 1
+    return `第 ${String(n).padStart(2, '0')} 輪`
+  }, [reviewingWinners, prizeWinners.length, phase, snapshot.roundIndex, records])
+
+  const stageStatus =
+    phase === 'rolling'
+      ? '幸運正在流轉'
+      : phase === 'done'
+        ? '恭喜以下幸運得主'
+        : reviewingWinners
+          ? '本獎項已全部揭曉'
+          : '好運，即將揭曉'
+
+  const drawHint =
+    phase === 'rolling'
+      ? draw.autoStopSeconds > 0
+        ? `幸運流轉中 · ${autoStopLeft || 1} 秒後自動揭曉`
+        : stopReady
+          ? '按空格鍵或點選停止，揭曉幸運名單'
+          : '幸運正在匯聚，請稍候…'
+      : reviewingWinners
+        ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · 可切換其他獎項繼續抽獎`
+        : !canDraw
+          ? `${blockReason} · 可在管理端調大名額或切換獎項`
+          : phase === 'done'
+            ? '這一刻，幸運屬於你'
+            : '虛位以待，準備好迎接屬於你的高光時刻'
+
+  const needGesture = bgm.blocked
+
+  const wallClass = `name-wall${phase === 'rolling' ? ' rolling' : ''}${phase === 'done' || reviewingWinners ? ' winners' : ''}`
+  const prizeEffect = useMemo(() => resolvePrizeEffect(displayPrize), [displayPrize])
+  const prizeTier = effectivePrizeTier(displayPrize)
+  const customIntroUrl = useAssetUrl(
+    prizeEffect.videoEnabled && prizeEffect.introMode === 'custom' ? prizeEffect.introAssetId : null,
+  )
+  const customBgUrl = useAssetUrl(
+    prizeEffect.videoEnabled && prizeEffect.bgMode === 'custom' ? prizeEffect.bgAssetId : null,
+  )
+  const introVideoSrc = !prizeEffect.videoEnabled
+    ? null
+    : prizeEffect.introMode === 'builtin'
+      ? BUILTIN_EFFECT_VIDEOS[prizeEffect.theme].intro
+      : prizeEffect.introMode === 'custom'
+        ? customIntroUrl
+        : null
+  const bgVideoSrc = !prizeEffect.videoEnabled
+    ? null
+    : prizeEffect.bgMode === 'builtin'
+      ? BUILTIN_EFFECT_VIDEOS[prizeEffect.theme].bg
+      : prizeEffect.bgMode === 'custom'
+        ? customBgUrl
+        : null
+
+  const [introPlaying, setIntroPlaying] = useState(false)
+  const introVideoRef = useRef<HTMLVideoElement>(null)
+  const bgVideoRef = useRef<HTMLVideoElement>(null)
+  const showcaseBgVideoRef = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => {
+    if (phase === 'rolling' && introVideoSrc) {
+      setIntroPlaying(true)
+    } else {
+      setIntroPlaying(false)
+    }
+  }, [phase, snapshot.roundId, introVideoSrc])
+
+  // 自動播放備援：若瀏覽器阻止有聲影片自動播放，自動降級為靜音重播避免黑畫面卡住
+  useEffect(() => {
+    const v = introVideoRef.current
+    if (!introPlaying || !v) return
+    v.currentTime = 0
+    v.muted = prizeEffect.muted
+    const p = v.play()
+    if (p) {
+      p.catch(() => {
+        v.muted = true
+        void v.play().catch(() => setIntroPlaying(false))
+      })
+    }
+  }, [introPlaying, introVideoSrc, prizeEffect.muted, snapshot.roundId])
+
+  /* ---------------- 抽中後全螢幕名單 & 特/一等獎全流程全螢幕動效（獨佔 100% 視口，無多餘按鈕） ---------------- */
+  const grandRolling = phase === 'rolling' && prizeTier === 'grand'
+  const firstRolling = phase === 'rolling' && prizeTier === 'first'
+  const grandDone = (phase === 'done' || reviewingWinners) && prizeTier === 'grand'
+  const firstDone = (phase === 'done' || reviewingWinners) && prizeTier === 'first'
+  const isTierFullscreenRolling = grandRolling || firstRolling
+
+  // 揭曉光環動效僅持續 1.5s，播完後立即解除安裝 DOM 釋放 GPU 合成層，避免常駐在背景影片上方
+  const [revealBurstActive, setRevealBurstActive] = useState(false)
+  useEffect(() => {
+    if (phase === 'done' && (prizeTier === 'grand' || prizeTier === 'first')) {
+      setRevealBurstActive(true)
+      const timer = setTimeout(() => setRevealBurstActive(false), 1500)
+      return () => clearTimeout(timer)
+    }
+    setRevealBurstActive(false)
+  }, [phase, snapshot.roundId, prizeTier])
+  const showRevealBurst = revealBurstActive && phase === 'done' && (prizeTier === 'grand' || prizeTier === 'first')
+
+  const showcasePeople = useMemo<Winner[]>(() => {
+    if (reviewingWinners) return prizeWinners
+    if (phase === 'done') return snapshot.winners
+    return rollingNames
+  }, [reviewingWinners, prizeWinners, phase, snapshot.winners, rollingNames])
+
+  const showcaseActive =
+    isTierFullscreenRolling
+    || (showcaseOpen && showcasePeople.length > 0 && (phase === 'done' || reviewingWinners))
+
+  const showBgVideo = !!bgVideoSrc && (phase === 'rolling' || phase === 'done' || reviewingWinners)
+  const showArenaBgVideo = showBgVideo && !showcaseActive && !introPlaying
+  const showShowcaseBgVideo = showBgVideo && showcaseActive && !introPlaying
+  useEffect(() => {
+    const activeVideo = showShowcaseBgVideo
+      ? showcaseBgVideoRef.current
+      : showArenaBgVideo
+        ? bgVideoRef.current
+        : null
+    if (!activeVideo) return
+    activeVideo.muted = prizeEffect.muted
+    const p = activeVideo.play()
+    if (p) {
+      p.catch(() => {
+        activeVideo.muted = true
+        void activeVideo.play().catch(() => {})
+      })
+    }
+  }, [showArenaBgVideo, showShowcaseBgVideo, bgVideoSrc, prizeEffect.muted])
+
+  /* ---------------- 席位牆 2D 自適應尺寸（同時適配寬/高、視窗/全螢幕、任意中獎人數） ---------------- */
+  const wallViewportRef = useRef<HTMLDivElement>(null)
+  const [wallViewport, setWallViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+
+  useLayoutEffect(() => {
+    const el = wallViewportRef.current
+    if (!el) return
+    const sync = () => {
+      const w = Math.floor(el.clientWidth)
+      const h = Math.floor(el.clientHeight)
+      setWallViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', sync)
+      return () => window.removeEventListener('resize', sync)
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [!relay])
+
+  const isWinnerWall = phase === 'done' || reviewingWinners
+  const wallLayout = useMemo(
+    () =>
+      computeStageWallLayout({
+        count: seats,
+        width: wallViewport.width,
+        height: wallViewport.height,
+        isWinners: isWinnerWall,
+        isGrandDone: grandDone,
+        hasGift: isWinnerWall && showcasePeople.some((p) => p.gift),
+      }),
+    [showcasePeople, seats, wallViewport.width, wallViewport.height, isWinnerWall, grandDone],
+  )
+
+  const wallStyle = useMemo(() => wallStyleFromLayout(wallLayout), [wallLayout])
+
+  const showcaseViewportRef = useRef<HTMLDivElement>(null)
+  const [showcaseViewport, setShowcaseViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+
+  useLayoutEffect(() => {
+    if (!showcaseActive) return
+    const el = showcaseViewportRef.current
+    if (!el) return
+    const sync = () => {
+      const w = Math.floor(el.clientWidth)
+      const h = Math.floor(el.clientHeight)
+      setShowcaseViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', sync)
+      return () => window.removeEventListener('resize', sync)
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [showcaseActive])
+
+  const showcaseLayout = useMemo(
+    () =>
+      showcaseActive
+        ? computeStageWallLayout({
+            count: Math.max(1, showcasePeople.length),
+            width: showcaseViewport.width,
+            height: showcaseViewport.height,
+            isWinners: !isTierFullscreenRolling,
+            isGrandDone: grandDone,
+            mode: 'showcase',
+            hasGift: showcasePeople.some((p) => p.gift),
+          })
+        : null,
+    [showcaseActive, showcasePeople, showcaseViewport.width, showcaseViewport.height, isTierFullscreenRolling, grandDone],
+  )
+  const totalShowcasePages = isTierFullscreenRolling ? 1 : (showcaseLayout?.pageCount ?? 1)
+  const safeShowcasePage = Math.min(showcasePage, Math.max(0, totalShowcasePages - 1))
+  const visibleShowcasePeople = useMemo(() => {
+    if (isTierFullscreenRolling || !showcaseLayout || showcaseLayout.pageCount <= 1) return showcasePeople
+    const start = safeShowcasePage * showcaseLayout.perPage
+    return showcasePeople.slice(start, start + showcaseLayout.perPage)
+  }, [isTierFullscreenRolling, showcaseLayout, showcasePeople, safeShowcasePage])
+
+  const showcaseWallStyle = useMemo(() => wallStyleFromLayout(showcaseLayout), [showcaseLayout])
+  const showcaseRevealStep = useMemo(() => {
+    if (visibleShowcasePeople.length <= 1) return draw.revealDelay
+    return Math.min(draw.revealDelay, Math.floor(1500 / visibleShowcasePeople.length))
+  }, [draw.revealDelay, visibleShowcasePeople.length])
+  const canOpenShowcase = (phase === 'done' && activeNames.length > 0) || reviewingWinners
+
+  useEffect(() => {
+    if (!showcaseActive || totalShowcasePages <= 1) return
+    const onPageKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.matches('input,textarea,select') || target.isContentEditable)) return
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setShowcasePage((p) => (p - 1 + totalShowcasePages) % totalShowcasePages)
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setShowcasePage((p) => (p + 1) % totalShowcasePages)
+      }
+    }
+    window.addEventListener('keydown', onPageKey)
+    return () => window.removeEventListener('keydown', onPageKey)
+  }, [showcaseActive, totalShowcasePages])
+  const arenaClass = [
+    'arena',
+    grandRolling && 'grand-rolling',
+    firstRolling && 'first-rolling',
+    grandDone && 'grand-done',
+    firstDone && 'first-done',
+    showBgVideo && 'has-effect-video',
+  ].filter(Boolean).join(' ')
+
+  const stageOnstage = peers.some((p) => p.role === 'admin')
+
+  return (
+    <div
+      className={`stage-page phase-${phase}${bgUrl ? ' has-bg' : ''}${showcaseActive ? ' showcase-active' : ''}`}
+      ref={pageRef}
+      style={backgroundStyle(background)}
+    >
+      {bgUrl && (
+        <div
+          className="stage-bg-image"
+          style={{
+            backgroundImage: `url("${bgUrl}")`,
+            opacity: background.imageOpacity / 100,
+            filter: background.imageBlur ? `blur(${background.imageBlur}px)` : undefined,
+            transform: background.imageBlur ? 'scale(1.06)' : undefined,
+          }}
+        />
+      )}
+      {background.dim > 0 && <div className="stage-bg-dim" style={{ opacity: background.dim / 100 }} />}
+      {/* 自訂背景圖通常是高飽和的實景海報，直接鋪會讓中部與底部的淺色文字失去對比。
+          這一層不壓暗整張圖，只把上下兩端漸深、中心輕微收暗，給文字一個可讀的台階。 */}
+      {bgUrl && <div className="stage-scrim" />}
+
+      <div className="stage-inner">
+        <header className="stage-header">
+          <div className="brand">
+            <span className="brand-icon">✦</span>
+            <span>
+              LUCKY NIGHT
+              <small>年會抽獎系統</small>
+            </span>
+          </div>
+
+          <div className="stage-header-actions">
+            <span className="link-status" title="管理端是否已連線">
+              <i className={`link-dot${stageOnstage ? ' online' : ''}`} />
+              {stageOnstage ? '管理端已連線' : '管理端未連線'}
+            </span>
+            {bgm.ready && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                aria-pressed={bgm.playing}
+                title="開啟或關閉抽獎前的待機音樂"
+                onClick={bgm.toggle}
+              >
+                {bgm.playing ? '♫ 待機音樂：開' : '♫ 待機音樂：關'}
+              </button>
+            )}
+            <button type="button" className="btn btn-outline btn-sm" onClick={toggleFullscreen}>
+              ⛶ 全螢幕
+            </button>
+            <Link className="btn btn-outline btn-sm" to="/admin" target="_blank" rel="noreferrer">
+              管理後台 ↗
+            </Link>
+          </div>
+        </header>
+
+        <main className="stage-main">
+          <div className="event-kicker">
+            {copy.kicker} <span>{copy.year}</span>
+          </div>
+          <h1 className="stage-title">{copy.title}</h1>
+          <p className="stage-subtitle">{copy.subtitle}</p>
+
+          {relay ? (
+            <RelayArena session={relay} />
+          ) : (
+            <>
+          <section className="draw-layout">
+            <aside className="prize-panel">
+              <div className="panel-label">
+                今晚的幸運 <span>PRIZES</span>
+              </div>
+              <div className="prize-list">
+                {prizes.map((p, i) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`prize-option${p.id === displayPrize.id ? ' selected' : ''}`}
+                    aria-pressed={p.id === displayPrize.id}
+                    disabled={phase === 'rolling'}
+                    onClick={() => selectPrize(p.id)}
+                  >
+                    <span className="medal">{MEDALS[i % MEDALS.length]}</span>
+                    <span className="prize-meta">
+                      <strong>{p.name}</strong>
+                      <small>{giftLabel(p)}</small>
+                    </span>
+                    <span className="quota" title={`獎品 ${p.total} 份 · 本輪最多抽 ${prizeLimit(p)} 份`}>
+                      {usedCounts[p.id] ?? 0}/{prizeLimit(p)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="pool-summary">
+                <span>參與抽獎</span>
+                <strong>{pool.length} 人</strong>
+                <small>
+                  {draw.maxWinsPerPerson > 1
+                    ? `每人最多中獎 ${draw.maxWinsPerPerson} 次`
+                    : '未中獎人員自動進入下一輪'}
+                </small>
+              </div>
+            </aside>
+
+            <div className={arenaClass} aria-live={phase === 'done' ? 'polite' : 'off'}>
+              <div className="arena-top">
+                <span>{stageStatus}</span>
+                <span className="arena-round-pill">{roundLabel}</span>
+              </div>
+
+              {showArenaBgVideo && bgVideoSrc && (
+                <div className={`effect-video-bg-wrap theme-${prizeEffect.theme}`} aria-hidden="true">
+                  <video
+                    ref={bgVideoRef}
+                    className="effect-video-bg"
+                    src={bgVideoSrc}
+                    autoPlay
+                    loop
+                    playsInline
+                    muted={prizeEffect.muted}
+                  />
+                  <span className="effect-video-scrim" />
+                </div>
+              )}
+
+              {grandRolling && !showBgVideo && !showcaseActive && (
+                <div className="grand-draw-effects" aria-hidden="true">
+                  <span className="grand-beam beam-left" />
+                  <span className="grand-beam beam-right" />
+                  <span className="grand-halo grand-halo-outer" />
+                  <span className="grand-halo grand-halo-inner" />
+                  <span className="grand-halo grand-halo-core" />
+                  <span className="grand-sweep" />
+                  <div className="tier-sparks">
+                    {Array.from({ length: 12 }, (_, i) => <i key={i} />)}
+                  </div>
+                </div>
+              )}
+
+              {firstRolling && !showBgVideo && !showcaseActive && (
+                <div className="first-draw-effects" aria-hidden="true">
+                  <span className="first-beam" />
+                  <span className="first-halo first-halo-outer" />
+                  <span className="first-halo first-halo-inner" />
+                  <span className="first-sweep" />
+                  <div className="tier-sparks">
+                    {Array.from({ length: 8 }, (_, i) => <i key={i} />)}
+                  </div>
+                </div>
+              )}
+
+              {introPlaying && introVideoSrc && !showcaseActive && (
+                <div
+                  className={`effect-video-intro-wrap theme-${prizeEffect.theme}`}
+                  onClick={() => setIntroPlaying(false)}
+                  title="點選可立即跳過片頭"
+                >
+                  <video
+                    ref={introVideoRef}
+                    className="effect-video-intro"
+                    src={introVideoSrc}
+                    autoPlay
+                    playsInline
+                    muted={prizeEffect.muted}
+                    onEnded={() => setIntroPlaying(false)}
+                    onError={() => setIntroPlaying(false)}
+                  />
+                  {prizeEffect.introMode === 'builtin' && (
+                    <div className="effect-video-intro-label" aria-hidden="true">
+                      <strong>{displayPrize.name}</strong>
+                      <small>{prizeEffect.theme === 'crimson' ? '鴻運當頭 · 終極幸運降臨' : '榮耀時刻即將揭曉'}</small>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!introPlaying && grandRolling && !introVideoSrc && !prizeEffect.videoEnabled && !showcaseActive && (
+                <div className="grand-intro" aria-hidden="true">
+                  <div className="grand-comet-field">
+                    {Array.from({ length: 12 }, (_, i) => <i key={i} />)}
+                  </div>
+                  <div className="grand-gate"><span>✦</span></div>
+                  <div className="grand-intro-label">
+                    <strong>{displayPrize.name}</strong>
+                    <small>鴻運當頭 · 終極幸運降臨</small>
+                  </div>
+                </div>
+              )}
+
+              {!introPlaying && firstRolling && !introVideoSrc && !prizeEffect.videoEnabled && !showcaseActive && (
+                <div className="first-intro" aria-hidden="true">
+                  <div className="first-ray-field">
+                    {Array.from({ length: 6 }, (_, i) => <i key={i} />)}
+                  </div>
+                  <div className="first-crest"><span>♛</span></div>
+                  <div className="first-intro-label">
+                    <strong>{displayPrize.name}</strong>
+                    <small>榮耀時刻即將揭曉</small>
+                  </div>
+                </div>
+              )}
+
+              {showRevealBurst && !showcaseActive && (
+                <div
+                  key={`reveal-${confetti.key}-${prizeTier}`}
+                  className={`reveal-effects ${grandDone ? 'reveal-grand' : 'reveal-first'}`}
+                  aria-hidden="true"
+                >
+                  <span className="reveal-flash" />
+                  <span className="reveal-ring ring-1" />
+                  <span className="reveal-ring ring-2" />
+                  {grandDone && <span className="reveal-ring ring-3" />}
+                  {grandDone && <span className="reveal-crown-orbit" />}
+                </div>
+              )}
+
+              <div className="orbital ring-one" />
+              <div className="orbital ring-two" />
+              <div className="orbital ring-three" />
+
+              <div className="center-stage">
+                <div className="prize-caption">
+                  {displayPrize.name}
+                  <small>
+                    {giftLabel(displayPrize)} · 剩餘 {remaining} 名
+                  </small>
+                </div>
+
+                <div
+                  className="name-wall-viewport"
+                  ref={wallViewportRef}
+                  onClick={canOpenShowcase ? openShowcase : undefined}
+                >
+                  <div
+                    className={wallClass}
+                    style={wallStyle}
+                    data-density={densityOf(seats)}
+                    data-count={seats}
+                    data-adaptive={wallLayout ? 'true' : undefined}
+                    data-hide-id={wallLayout?.hideId ? 'true' : undefined}
+                    data-scrollable={wallLayout?.scrollable ? 'true' : undefined}
+                  >
+                    {showcaseActive
+                      ? null
+                      : phase === 'idle' && !reviewingWinners
+                        ? Array.from({ length: seats }, (_, i) => (
+                            <EmptySeat key={`seat-${i}`} delay={i * 70} />
+                          ))
+                        : (reviewingWinners ? prizeWinners : activeNames).map((person, i) => (
+                            /*
+                              滾動/揭曉態用下標做 key 避免節點頻繁解除安裝閃爍；
+                              切回已抽完獎項回看時帶 prizeId 與 person.id，立即展示不重播入場延遲。
+                            */
+                            <PersonCard
+                              key={reviewingWinners ? `${displayPrize.id}-${person.id}-${i}` : i}
+                              person={person}
+                              delay={phase === 'done' ? i * draw.revealDelay : 0}
+                              animate={phase === 'done'}
+                            />
+                          ))}
+                  </div>
+                </div>
+
+                <p className="draw-hint">{drawHint}</p>
+              </div>
+
+              <div className="arena-bottom">
+                <span>{copy.arenaBottom}</span>
+              </div>
+            </div>
+          </section>
+
+          <div className="draw-controls">
+            <div className="batch">
+              本輪抽取
+              <button
+                type="button"
+                onClick={() => stepBatch(-1)}
+                disabled={phase === 'rolling' || batch <= 1}
+                aria-label="減少本輪人數"
+              >
+                −
+              </button>
+              <strong>{batch}</strong>
+              <button
+                type="button"
+                onClick={() => stepBatch(1)}
+                disabled={phase === 'rolling' || batch >= draw.batchMax}
+                aria-label="增加本輪人數"
+              >
+                ＋
+              </button>
+              人
+              {draw.batchMax < prizeLimit(prize) ? (
+                <button
+                  type="button"
+                  className="cap cap-action"
+                  disabled={phase === 'rolling'}
+                  onClick={() => {
+                    updateDraw({ batchMax: prizeLimit(prize) })
+                    syncBatchToPrize()
+                  }}
+                  title={`將每輪人數上限調至${prizeLimit(prize)}人`}
+                >
+                  上限 {draw.batchMax} 人 · 調至 {prizeLimit(prize)} 人
+                </button>
+              ) : (
+                <span className="cap">上限 {draw.batchMax} 人</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`draw-button${phase === 'rolling' ? ' is-rolling' : ''}`}
+              onClick={handleDraw}
+              disabled={(phase === 'rolling' && !stopReady) || (phase !== 'rolling' && !canDraw)}
+            >
+              {phase === 'rolling'
+                ? stopReady
+                  ? draw.autoStopSeconds > 0
+                    ? `停止 · ${autoStopLeft || 1} 秒後自動揭曉`
+                    : '停止 · 揭曉幸運'
+                  : '幸運匯聚中…'
+                : !canDraw
+                  ? blockReason
+                  : phase === 'done'
+                    ? '✦ 繼續抽獎'
+                    : '✦ 開始抽獎'}
+            </button>
+
+            <div className="shortcut">
+              <kbd>↑</kbd><kbd>↓</kbd> 切換獎項 <span>·</span> <kbd>Space</kbd> 開始 / 停止 <span>·</span> <kbd>F</kbd> 全螢幕
+            </div>
+          </div>
+            </>
+          )}
+
+          <footer className="stage-footer">
+            <span>
+              {people.length} 位參與者 · {records.length} 位幸運得主
+            </span>
+            <span>{copy.footerNote}</span>
+            <span>{copy.footerBrand}</span>
+          </footer>
+        </main>
+      </div>
+
+      {showcaseActive && !relay && (
+        <div
+          className={[
+            'winner-showcase',
+            (grandDone || grandRolling) && 'is-grand',
+            (firstDone || firstRolling) && 'is-first',
+            isTierFullscreenRolling && 'is-rolling',
+            showShowcaseBgVideo && 'has-effect-video',
+          ].filter(Boolean).join(' ')}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${displayPrize.name}${isTierFullscreenRolling ? '抽獎中' : '中獎名單'}`}
+          onClick={(e) => {
+            if (!isTierFullscreenRolling && e.target === e.currentTarget) closeShowcase()
+          }}
+        >
+          {showShowcaseBgVideo && bgVideoSrc && (
+            <div className={`effect-video-bg-wrap theme-${prizeEffect.theme}`} aria-hidden="true">
+              <video
+                ref={showcaseBgVideoRef}
+                className="effect-video-bg"
+                src={bgVideoSrc}
+                autoPlay
+                loop
+                playsInline
+                preload="auto"
+                muted={prizeEffect.muted}
+              />
+              <span className="effect-video-scrim" />
+            </div>
+          )}
+
+          {grandRolling && !showBgVideo && !introPlaying && (
+            <div className="grand-draw-effects" aria-hidden="true">
+              <span className="grand-beam beam-left" />
+              <span className="grand-beam beam-right" />
+              <span className="grand-halo grand-halo-outer" />
+              <span className="grand-halo grand-halo-inner" />
+              <span className="grand-halo grand-halo-core" />
+              <span className="grand-sweep" />
+              <div className="tier-sparks">
+                {Array.from({ length: 12 }, (_, i) => <i key={i} />)}
+              </div>
+            </div>
+          )}
+
+          {firstRolling && !showBgVideo && !introPlaying && (
+            <div className="first-draw-effects" aria-hidden="true">
+              <span className="first-beam" />
+              <span className="first-halo first-halo-outer" />
+              <span className="first-halo first-halo-inner" />
+              <span className="first-sweep" />
+              <div className="tier-sparks">
+                {Array.from({ length: 8 }, (_, i) => <i key={i} />)}
+              </div>
+            </div>
+          )}
+
+          {introPlaying && introVideoSrc && (
+            <div
+              className={`effect-video-intro-wrap theme-${prizeEffect.theme}`}
+              onClick={() => setIntroPlaying(false)}
+              title="點選可立即跳過片頭"
+            >
+              <video
+                ref={introVideoRef}
+                className="effect-video-intro"
+                src={introVideoSrc}
+                autoPlay
+                playsInline
+                muted={prizeEffect.muted}
+                onEnded={() => setIntroPlaying(false)}
+                onError={() => setIntroPlaying(false)}
+              />
+              {prizeEffect.introMode === 'builtin' && (
+                <div className="effect-video-intro-label" aria-hidden="true">
+                  <strong>{displayPrize.name}</strong>
+                  <small>{prizeEffect.theme === 'crimson' ? '鴻運當頭 · 終極幸運降臨' : '榮耀時刻即將揭曉'}</small>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!introPlaying && grandRolling && !introVideoSrc && !prizeEffect.videoEnabled && (
+            <div className="grand-intro" aria-hidden="true">
+              <div className="grand-comet-field">
+                {Array.from({ length: 12 }, (_, i) => <i key={i} />)}
+              </div>
+              <div className="grand-gate"><span>✦</span></div>
+              <div className="grand-intro-label">
+                <strong>{displayPrize.name}</strong>
+                <small>鴻運當頭 · 終極幸運降臨</small>
+              </div>
+            </div>
+          )}
+
+          {!introPlaying && firstRolling && !introVideoSrc && !prizeEffect.videoEnabled && (
+            <div className="first-intro" aria-hidden="true">
+              <div className="first-ray-field">
+                {Array.from({ length: 6 }, (_, i) => <i key={i} />)}
+              </div>
+              <div className="first-crest"><span>♛</span></div>
+              <div className="first-intro-label">
+                <strong>{displayPrize.name}</strong>
+                <small>榮耀時刻即將揭曉</small>
+              </div>
+            </div>
+          )}
+
+          {showRevealBurst && (
+            <div
+              key={`showcase-reveal-${confetti.key}-${prizeTier}`}
+              className={`reveal-effects ${grandDone ? 'reveal-grand' : 'reveal-first'}${showShowcaseBgVideo ? ' reveal-lite' : ''}`}
+              aria-hidden="true"
+            >
+              <span className="reveal-flash" />
+              <span className="reveal-ring ring-1" />
+              {!showShowcaseBgVideo && <span className="reveal-ring ring-2" />}
+              {grandDone && !showShowcaseBgVideo && <span className="reveal-ring ring-3" />}
+              {grandDone && !showShowcaseBgVideo && <span className="reveal-crown-orbit" />}
+            </div>
+          )}
+
+          <header className="winner-showcase-head">
+            <h2>
+              {displayPrize.name}
+              {displayPrize.gift && <small>{giftLabel(displayPrize)}</small>}
+              <span className="winner-showcase-sub">
+                {isTierFullscreenRolling
+                  ? draw.autoStopSeconds > 0
+                    ? `幸運流轉中 · ${autoStopLeft || 1} 秒後揭曉`
+                    : '幸運正在流轉'
+                  : `共 ${showcasePeople.length} 人${totalShowcasePages > 1 ? ` · 第 ${safeShowcasePage + 1} / ${totalShowcasePages} 頁` : ''}`}
+              </span>
+            </h2>
+          </header>
+
+          <div
+            className="winner-showcase-viewport"
+            ref={showcaseViewportRef}
+            onClick={(e) => {
+              if (!isTierFullscreenRolling && e.target === e.currentTarget) closeShowcase()
+            }}
+          >
+            <div
+              className={`name-wall winner-showcase-wall ${isTierFullscreenRolling ? 'rolling' : 'winners'}`}
+              style={showcaseWallStyle}
+              data-density={densityOf(visibleShowcasePeople.length)}
+              data-count={visibleShowcasePeople.length}
+              data-adaptive={showcaseLayout ? 'true' : undefined}
+              data-hide-id={showcaseLayout?.hideId ? 'true' : undefined}
+              data-scrollable={showcaseLayout?.scrollable ? 'true' : undefined}
+            >
+              {visibleShowcasePeople.map((person, i) => (
+                <PersonCard
+                  key={
+                    isTierFullscreenRolling || (phase === 'done' && safeShowcasePage === 0)
+                      ? i
+                      : `sc-${displayPrize.id}-${snapshot.roundId}-p${safeShowcasePage}-${person.id}-${i}`
+                  }
+                  person={person}
+                  delay={!isTierFullscreenRolling && phase === 'done' && safeShowcasePage === 0 ? i * showcaseRevealStep : 0}
+                  animate={!isTierFullscreenRolling && phase === 'done' && safeShowcasePage === 0}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <Confetti fireKey={confetti.key} enabled={draw.confetti} tier={confetti.tier} videoActive={showBgVideo} />
+
+      {needGesture && (
+        <div className="audio-gate">
+          <h2>點選任意處開啟聲音</h2>
+          <p>瀏覽器阻止了自動播放，點一下即可播放背景音樂與抽獎音效</p>
+          <button type="button" className="btn btn-primary" onClick={bgm.play}>
+            ▶ 開啟聲音
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
