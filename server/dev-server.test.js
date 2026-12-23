@@ -4,11 +4,14 @@
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import test, { after, before } from 'node:test'
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lucky-night-dev-')))
+// 假的專案根目錄放在本專案底下，不用系統暫存資料夾：Windows 的暫存路徑常帶 8.3 短檔名
+// （例如 GitHub 執行環境的 RUNNER~1），而 Vite 在 Windows 上一律不提供路徑含「~」的檔案
+const scratch = path.join(import.meta.dirname, '..', 'node_modules', '.cache')
+fs.mkdirSync(scratch, { recursive: true })
+const root = fs.mkdtempSync(path.join(scratch, 'lucky-night-dev-'))
 const dataDir = path.join(root, 'data')
 process.env.LUCKY_NIGHT_DATA_DIR = dataDir
 const { createServer } = await import('vite')
