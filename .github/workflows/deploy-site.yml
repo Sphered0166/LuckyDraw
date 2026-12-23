@@ -1,4 +1,4 @@
-name: Deploy Landing Site (price.likeasuka.icu)
+name: Deploy Landing Site
 
 on:
   push:
@@ -32,6 +32,7 @@ jobs:
       - name: Fetch latest published release metadata & build site
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SITE_URL: ${{ vars.SITE_URL }}
         run: |
           set -euo pipefail
           node --input-type=module - << 'EOF'
@@ -94,15 +95,16 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_TARGET_DIR }}
+          SITE_URL: ${{ vars.SITE_URL }}
         run: |
           set -euo pipefail
-          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
-            echo "::warning::未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY Secrets，已跳過推送至 /www/wwwroot/price.likeasuka.icu。"
+          TARGET="${DEPLOY_TARGET_DIR%/}"
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$TARGET" ] || [ -z "$SITE_URL" ]; then
+            echo "::warning::未配置引導站部署設定（Secrets：DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY / DEPLOY_TARGET_DIR；Variable：SITE_URL），已跳過上傳。"
             exit 0
           fi
 
           PORT="${DEPLOY_PORT:-22}"
-          TARGET="${DEPLOY_TARGET_DIR:-/www/wwwroot/price.likeasuka.icu}"
 
           KEY_FILE="$(mktemp)"
           trap 'rm -f "$KEY_FILE"' EXIT

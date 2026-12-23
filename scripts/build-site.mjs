@@ -1,7 +1,11 @@
 /**
  * 官網引導站靜態建置腳本（輸出至 site-dist/）：
  * - 結合目前版本號、安裝檔大小、SHA256、發布日期與更新日誌，預渲染靜態首頁並生成 release.json；
- * - 供本地預覽（npm run site:build）與 GitHub Actions 自動發布流水線推送至 /www/wwwroot/price.likeasuka.icu。
+ * - 供本地預覽（npm run site:build）與 GitHub Actions 自動發布流水線推送至自己的伺服器。
+ *
+ * 網址都由設定決定，不寫死在這裡：
+ * - 引導站網址：SITE_URL（未設定時，下載連結改指向 GitHub Release）；
+ * - 儲存庫網址：GitHub Actions 提供的 GITHUB_REPOSITORY（本機執行時使用 DEFAULT_REPO_URL）。
  */
 
 import fs from 'node:fs'
@@ -12,9 +16,34 @@ import { hashFile, parseLatestYml } from './prepare-release-assets.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '..')
 
-const SITE_ORIGIN = 'https://price.likeasuka.icu'
-const GITHUB_REPO_URL = 'https://github.com/RootinTu/price'
-const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`
+const DEFAULT_REPO_URL = 'https://github.com/Sphered0166/LuckyDraw'
+
+function trimSlashes(value) {
+  return String(value ?? '').trim().replace(/\/+$/, '')
+}
+
+function resolveSiteUrl(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return ''
+  let url
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error(`SITE_URL 不是有效的網址：${raw}`)
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(`SITE_URL 必須是 http 或 https 網址：${raw}`)
+  }
+  return trimSlashes(`${url.origin}${url.pathname}`)
+}
+
+function resolveRepoUrl(value, env) {
+  const explicit = trimSlashes(value)
+  if (explicit) return explicit
+  const repository = String(env.GITHUB_REPOSITORY ?? '').trim()
+  if (!repository) return DEFAULT_REPO_URL
+  return `${trimSlashes(env.GITHUB_SERVER_URL) || 'https://github.com'}/${repository}`
+}
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -57,7 +86,13 @@ export function buildSite({
   releaseDate = '',
   installerName = '',
   releaseDir = path.join(projectRoot, 'release'),
+  siteUrl = '',
+  repoUrl = '',
+  env = process.env,
 } = {}) {
+  const siteOrigin = resolveSiteUrl(siteUrl || env.SITE_URL)
+  const githubRepoUrl = resolveRepoUrl(repoUrl, env)
+  const githubReleasesUrl = `${githubRepoUrl}/releases`
   const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
   const resolvedVersion = String(version || pkg.version || '0.0.0').trim().replace(/^v/i, '')
   const resolvedInstaller = installerName || `LuckyNight-Setup-${resolvedVersion}.exe`
@@ -92,14 +127,16 @@ export function buildSite({
     resolvedNotes = fs.readFileSync(notesFile, 'utf8').trim()
   }
   if (!resolvedNotes) {
-    resolvedNotes = `## ✨ v${resolvedVersion}\n- 全螢幕 2D 自適應中獎名單、特/一等獎 1080p60 全螢幕動效\n- 規模自適應公平抽獎演算法與 PPT 原生放映流程編排\n- 支援透過 price.likeasuka.icu 國內高速直連增量自動更新`
+    resolvedNotes = `## ✨ v${resolvedVersion}\n- 全螢幕 2D 自適應中獎名單、特/一等獎 1080p60 全螢幕動效\n- 規模自適應公平抽獎演算法與 PPT 原生放映流程編排`
   }
 
   const resolvedName = String(name || '').trim() || `v${resolvedVersion} 正式版`
   const tag = `v${resolvedVersion}`
   const downloadUrl = `./updates/${resolvedInstaller}`
   const sha256Url = `./updates/${resolvedInstaller}.sha256`
-  const githubReleaseUrl = `${GITHUB_RELEASES_URL}/tag/${tag}`
+  const githubReleaseUrl = `${githubReleasesUrl}/tag/${tag}`
+  // 沒有自己的引導站時，檔案只存在 GitHub Release 上
+  const filesBaseUrl = siteOrigin ? `${siteOrigin}/updates` : `${githubReleasesUrl}/download/${tag}`
 
   const metadata = {
     version: resolvedVersion,
@@ -109,10 +146,10 @@ export function buildSite({
     installerName: resolvedInstaller,
     size: resolvedSize,
     sha256: resolvedSha256,
-    downloadUrl: `${SITE_ORIGIN}/updates/${resolvedInstaller}`,
-    sha256Url: `${SITE_ORIGIN}/updates/${resolvedInstaller}.sha256`,
-    latestYmlUrl: `${SITE_ORIGIN}/updates/latest.yml`,
-    siteUrl: SITE_ORIGIN,
+    downloadUrl: `${filesBaseUrl}/${resolvedInstaller}`,
+    sha256Url: `${filesBaseUrl}/${resolvedInstaller}.sha256`,
+    latestYmlUrl: `${filesBaseUrl}/latest.yml`,
+    siteUrl: siteOrigin || githubReleasesUrl,
     githubReleaseUrl,
     notes: resolvedNotes,
   }
@@ -135,8 +172,8 @@ export function buildSite({
     '{{SHA256_SHORT}}': escapeHtml(sha256Short),
     '{{DOWNLOAD_URL}}': escapeHtml(downloadUrl),
     '{{SHA256_URL}}': escapeHtml(sha256Url),
-    '{{GITHUB_REPO_URL}}': escapeHtml(GITHUB_REPO_URL),
-    '{{GITHUB_RELEASES_URL}}': escapeHtml(GITHUB_RELEASES_URL),
+    '{{GITHUB_REPO_URL}}': escapeHtml(githubRepoUrl),
+    '{{GITHUB_RELEASES_URL}}': escapeHtml(githubReleasesUrl),
     '{{GITHUB_RELEASE_URL}}': escapeHtml(githubReleaseUrl),
     '{{RELEASE_NAME}}': escapeHtml(resolvedName),
     '{{RELEASE_NOTES}}': escapeHtml(resolvedNotes),

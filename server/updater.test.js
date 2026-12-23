@@ -192,10 +192,11 @@ test('buildSite renders static landing page and release.json with escaped metada
       sha256: 'a'.repeat(64),
       size: 130_000_000,
       releaseDate: '2026-12-16T08:00:00.000Z',
+      siteUrl: 'https://draw.example.com',
     })
 
     assert.equal(metadata.version, '1.5.5')
-    assert.equal(metadata.downloadUrl, 'https://price.likeasuka.icu/updates/LuckyNight-Setup-1.5.5.exe')
+    assert.equal(metadata.downloadUrl, 'https://draw.example.com/updates/LuckyNight-Setup-1.5.5.exe')
     const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8')
     assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(html), false, '模板不應殘留未替換佔位符')
     assert.match(html, /LuckyNight-Setup-1\.5\.5\.exe/)

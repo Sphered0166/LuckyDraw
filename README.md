@@ -442,7 +442,13 @@ npm test                         # 執行全部測試
 
   3. 流水線會核對標籤與版本號、執行測試、打包 NSIS 安裝檔、生成 `.exe.sha256`，再發布到 GitHub Releases。
   4. 如在儲存庫 Secrets 中配置了 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD`，會改為建置已簽章的安裝檔；未配置時建置未簽章安裝檔。
-- **引導站部署（`.github/workflows/deploy-site.yml`）**：沿用自原專案，用來部署原作者的網站。未配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 時會自動跳過上傳；要架設自己的網站，請先把 `site/`、`scripts/build-site.mjs` 與兩個流水線裡的網址和目錄換成自己的。
+- **引導站部署（`.github/workflows/deploy-site.yml`，以及 `release.yml` 的最後一個工作）**：預設不啟用，流水線裡沒有寫死任何網址或伺服器目錄。要架設自己的下載網站，請在儲存庫設定：
+  - Variable `SITE_URL`：網站網址（例如 `https://draw.example.com`）；
+  - Secrets `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_TARGET_DIR`（伺服器上的網站目錄），需要時加上 `DEPLOY_PORT`。
+
+  任何一項沒設定就會自動跳過上傳。頁面內容在 `site/`，由 `scripts/build-site.mjs` 建置。
+
+  > 本版已停用自動更新，打包時不會產生 `latest.yml`，所以 `release.yml` 的部署工作會在上傳該檔時失敗；目前只有 `deploy-site.yml` 能單獨發布頁面。
 
 ### 本地手動打包
 

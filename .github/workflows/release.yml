@@ -214,7 +214,7 @@ jobs:
             release/release-notes.md
 
   deploy-site:
-    name: Deploy Landing Site & Auto-Update Mirror (price.likeasuka.icu)
+    name: Deploy Landing Site & Auto-Update Mirror
     needs: release-windows
     if: needs.release-windows.outputs.draft != 'true' && needs.release-windows.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
@@ -240,6 +240,7 @@ jobs:
           SHA256_HASH: ${{ needs.release-windows.outputs.sha256 }}
           INSTALLER_SIZE: ${{ needs.release-windows.outputs.size }}
           RELEASE_NOTES_FILE: release/release-notes.md
+          SITE_URL: ${{ vars.SITE_URL }}
         run: node scripts/build-site.mjs
 
       - name: Sync landing site & update files to server via SSH
@@ -249,17 +250,19 @@ jobs:
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_TARGET_DIR: ${{ secrets.DEPLOY_TARGET_DIR }}
+          SITE_URL: ${{ vars.SITE_URL }}
           INSTALLER_NAME: ${{ needs.release-windows.outputs.installer_name }}
           RELEASE_VERSION: ${{ needs.release-windows.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
-            echo "::warning::未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY Secrets，已跳過推送至 /www/wwwroot/price.likeasuka.icu。"
+          SITE="${SITE_URL%/}"
+          TARGET="${DEPLOY_TARGET_DIR%/}"
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$TARGET" ] || [ -z "$SITE" ]; then
+            echo "::warning::未配置引導站部署設定（Secrets：DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY / DEPLOY_TARGET_DIR；Variable：SITE_URL），已跳過上傳。"
             exit 0
           fi
 
           PORT="${DEPLOY_PORT:-22}"
-          TARGET="${DEPLOY_TARGET_DIR:-/www/wwwroot/price.likeasuka.icu}"
 
           KEY_FILE="$(mktemp)"
           trap 'rm -f "$KEY_FILE"' EXIT
@@ -312,8 +315,8 @@ jobs:
           EOF
 
           # 6. 線上探活驗證
-          echo "Verifying live endpoint https://price.likeasuka.icu/updates/latest.yml ..."
-          if curl -fsSL --max-time 20 "https://price.likeasuka.icu/updates/latest.yml?t=$(date +%s)" | grep -q "version: ${RELEASE_VERSION}"; then
+          echo "Verifying live endpoint ${SITE}/updates/latest.yml ..."
+          if curl -fsSL --max-time 20 "${SITE}/updates/latest.yml?t=$(date +%s)" | grep -q "version: ${RELEASE_VERSION}"; then
             echo "✓ 官網自動更新源已生效：v${RELEASE_VERSION}"
           else
             echo "::warning::站點檔案已上傳，但外網 HTTPS 探活未立即符合 v${RELEASE_VERSION}，請核對域名解析、SSL 或 Nginx 快取策略。"
