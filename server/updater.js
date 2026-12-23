@@ -1,7 +1,8 @@
 /**
  * 自動更新伺服器端橋接層：
  * - 本版預設停用更新（createDisabledUpdaterController），執行時不會連線到任何更新伺服器。
- * - 其餘更新邏輯沿用原專案並保留測試，供日後接上自己的更新來源時使用。
+ * - 其餘更新邏輯沿用原專案並保留測試，供日後接上自己的更新來源時使用；
+ *   程式裡沒有原專案的網址：版本資訊查本專案的 GitHub Releases，自己的下載網站由呼叫端以 siteUrl 傳入。
  * - 所有狀態變更透過 /api/events SSE 即時廣播給管理後台，不打擾大螢幕端。
  */
 
@@ -14,13 +15,10 @@ import { broadcastRaw } from './sse.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PKG_PATH = path.join(__dirname, '..', 'package.json')
 
-export const REPO_OWNER = 'RootinTu'
-export const REPO_NAME = 'price'
-export const OFFICIAL_SITE_URL = 'https://price.likeasuka.icu'
-export const OFFICIAL_UPDATES_URL = `${OFFICIAL_SITE_URL}/updates`
-export const OFFICIAL_RELEASE_JSON_URL = `${OFFICIAL_SITE_URL}/release.json`
+export const REPO_OWNER = 'Sphered0166'
+export const REPO_NAME = 'LuckyDraw'
 export const GITHUB_RELEASES_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`
-export const DEFAULT_RELEASES_URL = OFFICIAL_SITE_URL
+export const DEFAULT_RELEASES_URL = GITHUB_RELEASES_URL
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`
 
 export function readPackageVersion(pkgPath = PKG_PATH) {
@@ -52,9 +50,16 @@ export function compareVersions(a, b) {
   return 0
 }
 
-export function buildReleaseTagUrl(version) {
+function trimSiteUrl(siteUrl) {
+  return String(siteUrl || '').trim().replace(/\/+$/, '')
+}
+
+/** 版本說明的連結：有自己的下載網站就指向它，否則指向本專案的 GitHub Releases */
+export function buildReleaseTagUrl(version, siteUrl = '') {
   const clean = normalizeVersion(version)
-  return clean ? `${OFFICIAL_SITE_URL}/#release-notes` : OFFICIAL_SITE_URL
+  const site = trimSiteUrl(siteUrl)
+  if (site) return clean ? `${site}/#release-notes` : site
+  return clean ? `${GITHUB_RELEASES_URL}/tag/v${clean}` : GITHUB_RELEASES_URL
 }
 
 /** 將 Release Notes（可能為字串、HTML 或陣列）正規化為適合後台展示的純文字摘要 */
@@ -122,7 +127,7 @@ export function createInitialUpdaterState({
 /**
  * 本版預設使用的控制器：停用更新，完全不連線。
  * 原專案的更新來源是原作者的網站，更新會把本繁體版覆蓋回原版，因此不再使用。
- * 日後若有自己的更新來源，可改回 createWebUpdaterController / electron/updater.js 並替換上方網址。
+ * 日後若有自己的更新來源，可改回 createWebUpdaterController / electron/updater.js，並以 siteUrl 傳入自己的下載網站。
  */
 export function createDisabledUpdaterController({ currentVersion = readPackageVersion() } = {}) {
   const state = {
@@ -145,7 +150,7 @@ export function formatUpdaterError(err) {
   const raw = err instanceof Error ? err.message : String(err || '')
   if (!raw) return '檢查更新失敗，請稍後重試'
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|fetch failed/i.test(raw)) {
-    return '無法連線更新伺服器（price.likeasuka.icu），請檢查網路連線，或開啟官網下載頁手動取得'
+    return '無法連線更新伺服器，請檢查網路連線，或開啟官網下載頁手動取得'
   }
   if (/403|rate limit/i.test(raw)) {
     return '更新介面請求受限，請稍後再試或開啟官網下載頁手動取得'
@@ -162,17 +167,19 @@ export function formatUpdaterError(err) {
   return raw.length > 180 ? `${raw.slice(0, 180)}…` : raw
 }
 
-/** 從官網 release.json 拉取版本後設資料（包含更新日誌），失敗返回 null */
+/** 從自己的下載網站 release.json 拉取版本後設資料（包含更新日誌）；沒有設定網站或失敗時返回 null */
 export async function fetchOfficialReleaseMeta({
+  siteUrl = '',
   fetchImpl = globalThis.fetch,
   currentVersion = '0.0.0',
   timeoutMs = 8000,
 } = {}) {
-  if (typeof fetchImpl !== 'function') return null
+  const site = trimSiteUrl(siteUrl)
+  if (!site || typeof fetchImpl !== 'function') return null
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetchImpl(`${OFFICIAL_RELEASE_JSON_URL}?t=${Date.now()}`, {
+    const res = await fetchImpl(`${site}/release.json?t=${Date.now()}`, {
       headers: {
         Accept: 'application/json',
         'User-Agent': `LuckyNight/${normalizeVersion(currentVersion)}`,
@@ -188,7 +195,7 @@ export async function fetchOfficialReleaseMeta({
       releaseName: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : `v${version}`,
       releaseNotes: formatReleaseNotes(data.notes || data.body),
       releaseDate: data.releaseDate || data.publishedAt || null,
-      releaseUrl: data.siteUrl || OFFICIAL_SITE_URL,
+      releaseUrl: data.siteUrl || site,
     }
   } catch {
     return null
@@ -197,10 +204,11 @@ export async function fetchOfficialReleaseMeta({
   }
 }
 
-/** 建立非 Electron（網頁/開發態）下的只讀更新檢查控制器（優先官網 release.json，失敗回退 GitHub Releases） */
+/** 建立非 Electron（網頁/開發態）下的只讀更新檢查控制器（有設定 siteUrl 時優先讀它的 release.json，否則查 GitHub Releases） */
 export function createWebUpdaterController({
   currentVersion = readPackageVersion(),
   mode = 'web',
+  siteUrl = '',
   fetchImpl = globalThis.fetch,
   onStateChange = () => {},
 } = {}) {
@@ -226,7 +234,7 @@ export function createWebUpdaterController({
       pendingCheck = (async () => {
         update({ status: 'checking', error: null })
         try {
-          let meta = await fetchOfficialReleaseMeta({ fetchImpl, currentVersion: state.currentVersion })
+          let meta = await fetchOfficialReleaseMeta({ siteUrl, fetchImpl, currentVersion: state.currentVersion })
           if (!meta) {
             const controller = new AbortController()
             const timer = setTimeout(() => controller.abort(), 12000)
@@ -265,7 +273,7 @@ export function createWebUpdaterController({
               releaseName: meta.releaseName || `v${latestVersion}`,
               releaseNotes: meta.releaseNotes,
               releaseDate: meta.releaseDate,
-              releaseUrl: meta.releaseUrl || OFFICIAL_SITE_URL,
+              releaseUrl: meta.releaseUrl || DEFAULT_RELEASES_URL,
               checkedAt,
               error: null,
             })
@@ -276,7 +284,7 @@ export function createWebUpdaterController({
             releaseName: meta.releaseName || null,
             releaseNotes: null,
             releaseDate: meta.releaseDate || null,
-            releaseUrl: meta.releaseUrl || OFFICIAL_SITE_URL,
+            releaseUrl: meta.releaseUrl || DEFAULT_RELEASES_URL,
             checkedAt,
             error: null,
           })

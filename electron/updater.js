@@ -40,6 +40,7 @@ export function createAppUpdater({
   prepareForInstall = null,
   onStateChange = () => {},
   fetchImpl = globalThis.fetch,
+  siteUrl = '',
   env = process.env,
   startupDelayMs = 10_000,
   setTimeoutImpl = setTimeout,
@@ -104,6 +105,7 @@ export function createAppUpdater({
     const webController = createWebUpdaterController({
       currentVersion,
       mode: 'unpackaged',
+      siteUrl,
       fetchImpl,
       onStateChange,
     })
@@ -183,7 +185,7 @@ export function createAppUpdater({
 
   const enrichReleaseNotes = (targetVersion) => {
     if (!targetVersion || state.releaseNotes || typeof fetchImpl !== 'function') return
-    void fetchOfficialReleaseMeta({ fetchImpl, currentVersion, timeoutMs: 5000 }).then((meta) => {
+    void fetchOfficialReleaseMeta({ siteUrl, fetchImpl, currentVersion, timeoutMs: 5000 }).then((meta) => {
       if (!meta || meta.version !== targetVersion) return
       if (state.latestVersion !== targetVersion) return
       const patch = {}
@@ -203,7 +205,7 @@ export function createAppUpdater({
       releaseName: info?.releaseName || (latestVersion ? `v${latestVersion}` : null),
       releaseNotes: formatReleaseNotes(info?.releaseNotes),
       releaseDate: info?.releaseDate || null,
-      releaseUrl: buildReleaseTagUrl(latestVersion),
+      releaseUrl: buildReleaseTagUrl(latestVersion, siteUrl),
       progress: null,
       checkedAt: Date.now(),
       error: null,
@@ -220,7 +222,7 @@ export function createAppUpdater({
       releaseName: info?.releaseName || null,
       releaseNotes: null,
       releaseDate: info?.releaseDate || null,
-      releaseUrl: DEFAULT_RELEASES_URL,
+      releaseUrl: buildReleaseTagUrl('', siteUrl),
       progress: null,
       checkedAt: Date.now(),
       error: null,
@@ -249,7 +251,7 @@ export function createAppUpdater({
       releaseName: info?.releaseName || state.releaseName,
       releaseNotes: formatReleaseNotes(info?.releaseNotes) || state.releaseNotes,
       releaseDate: info?.releaseDate || state.releaseDate,
-      releaseUrl: buildReleaseTagUrl(latestVersion || state.latestVersion),
+      releaseUrl: buildReleaseTagUrl(latestVersion || state.latestVersion, siteUrl),
       progress: state.progress
         ? { ...state.progress, percent: 100, transferred: state.progress.total || state.progress.transferred }
         : { percent: 100, transferred: 0, total: 0, bytesPerSecond: 0 },

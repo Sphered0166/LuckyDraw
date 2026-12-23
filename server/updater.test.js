@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  buildReleaseTagUrl,
   compareVersions,
   createWebUpdaterController,
   formatReleaseNotes,
@@ -14,6 +15,8 @@ import {
 } from './updater.js'
 import { prepareReleaseAssets } from '../scripts/prepare-release-assets.mjs'
 import { buildSite } from '../scripts/build-site.mjs'
+
+const UPSTREAM = /likeasuka|RootinTu/i
 
 function createMockRes() {
   return {
@@ -61,9 +64,10 @@ test('createWebUpdaterController prefers official release.json and falls back to
   const calls = []
   const controller = createWebUpdaterController({
     currentVersion: '1.5.4',
+    siteUrl: 'https://draw.example.com',
     fetchImpl: async (url) => {
       calls.push(String(url))
-      if (String(url).includes('price.likeasuka.icu')) {
+      if (String(url).includes('draw.example.com')) {
         throw new Error('ECONNREFUSED')
       }
       return {
@@ -72,7 +76,7 @@ test('createWebUpdaterController prefers official release.json and falls back to
           tag_name: 'v1.5.4',
           name: 'v1.5.4',
           published_at: '2026-12-16T02:42:38Z',
-          html_url: 'https://github.com/RootinTu/price/releases/tag/v1.5.4',
+          html_url: 'https://github.com/example/lucky/releases/tag/v1.5.4',
         }),
       }
     },
@@ -80,11 +84,53 @@ test('createWebUpdaterController prefers official release.json and falls back to
 
   const latest = await controller.checkForUpdates()
   assert.equal(calls.length, 2)
-  assert.match(calls[0], /price\.likeasuka\.icu\/release\.json/)
+  assert.match(calls[0], /^https:\/\/draw\.example\.com\/release\.json\?/)
   assert.match(calls[1], /api\.github\.com/)
   assert.equal(latest.status, 'not-available')
   assert.equal(latest.latestVersion, '1.5.4')
   await assert.rejects(() => controller.downloadUpdate(), /非安裝檔模式/)
+})
+
+test('沒有設定下載網站時，只查詢本專案的 GitHub Releases', async () => {
+  const calls = []
+  const controller = createWebUpdaterController({
+    currentVersion: '1.5.4',
+    fetchImpl: async (url) => {
+      calls.push(String(url))
+      return { ok: true, json: async () => ({ tag_name: 'v1.6.0', name: 'v1.6.0' }) }
+    },
+  })
+
+  const latest = await controller.checkForUpdates()
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/releases\/latest$/)
+  assert.equal(UPSTREAM.test(calls[0]), false)
+  assert.equal(latest.status, 'available')
+  assert.match(latest.releaseUrl, /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases$/)
+  assert.equal(UPSTREAM.test(latest.releaseUrl), false)
+  assert.equal(UPSTREAM.test((await controller.openReleases()).url), false)
+})
+
+test('版本說明連結指向設定的下載網站，沒有設定時指向本專案的發布頁', () => {
+  assert.equal(buildReleaseTagUrl('1.6.0', 'https://draw.example.com'), 'https://draw.example.com/#release-notes')
+  assert.equal(buildReleaseTagUrl('', 'https://draw.example.com'), 'https://draw.example.com')
+  assert.match(buildReleaseTagUrl('v1.6.0'), /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/tag\/v1\.6\.0$/)
+  assert.match(buildReleaseTagUrl(''), /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases$/)
+  assert.equal(UPSTREAM.test(buildReleaseTagUrl('1.6.0') + buildReleaseTagUrl('')), false)
+})
+
+test('程式碼裡沒有原作者的網址', () => {
+  const root = path.join(import.meta.dirname, '..')
+  const hits = ['server', 'electron', 'src'].flatMap((dir) =>
+    fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.(js|mjs|ts|tsx|css|html|ps1)$/.test(entry.name) && !/\.test\./.test(entry.name))
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .filter((file) => UPSTREAM.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(root, file)))
+  assert.deepEqual(hits, [])
+  for (const err of ['ERR_NAME_NOT_RESOLVED', 'HTTP 403', 'Cannot find latest.yml']) {
+    assert.equal(UPSTREAM.test(formatUpdaterError(new Error(err))), false)
+  }
 })
 
 test('handleUpdaterApi restricts mutating endpoints to local requests and delegates to active controller', async () => {
@@ -97,7 +143,7 @@ test('handleUpdaterApi restricts mutating endpoints to local requests and delega
     },
     downloadUpdate: async () => ({ status: 'downloading', latestVersion: '1.5.4' }),
     installUpdate: async () => ({ ok: true, installing: true }),
-    openReleases: async () => ({ opened: true, url: 'https://github.com/RootinTu/price/releases/tag/v1.5.4' }),
+    openReleases: async () => ({ opened: true, url: 'https://github.com/example/lucky/releases/tag/v1.5.4' }),
   })
 
   try {

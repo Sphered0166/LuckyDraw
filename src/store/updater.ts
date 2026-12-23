@@ -172,9 +172,13 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
   },
 
   openReleases: async () => {
-    const fallbackUrl = get().info?.releaseUrl || 'https://price.likeasuka.icu'
+    const fallbackUrl = get().info?.releaseUrl || ''
+    // 沒有可開啟的網址時不做任何事（本版預設停用更新，沒有發布頁可開）
+    const openInTab = (url: string) => {
+      if (url) window.open(url, '_blank', 'noopener,noreferrer')
+    }
     if (!isApiReady()) {
-      window.open(fallbackUrl, '_blank', 'noopener,noreferrer')
+      openInTab(fallbackUrl)
       return
     }
     try {
@@ -182,10 +186,10 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
         method: 'POST',
       })
       if (!ok || !data.opened) {
-        window.open(data.url || fallbackUrl, '_blank', 'noopener,noreferrer')
+        openInTab(data.url || fallbackUrl)
       }
     } catch {
-      window.open(fallbackUrl, '_blank', 'noopener,noreferrer')
+      openInTab(fallbackUrl)
     }
   },
 

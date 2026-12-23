@@ -129,8 +129,9 @@ test('generic updater enriches releaseNotes from official release.json when late
   const updater = createAppUpdater({
     app: { isPackaged: true, getVersion: () => '1.5.4' },
     autoUpdater,
+    siteUrl: 'https://draw.example.com',
     fetchImpl: async (url) => {
-      assert.match(String(url), /price\.likeasuka\.icu\/release\.json/)
+      assert.match(String(url), /^https:\/\/draw\.example\.com\/release\.json\?/)
       return {
         ok: true,
         json: async () => ({
@@ -150,6 +151,32 @@ test('generic updater enriches releaseNotes from official release.json when late
   await new Promise((r) => setImmediate(r))
   assert.equal(updater.getState().releaseName, 'v1.5.5 正式版')
   assert.match(updater.getState().releaseNotes, /國內高速更新/)
+  assert.equal(updater.getState().releaseUrl, 'https://draw.example.com/#release-notes')
+  updater.dispose()
+})
+
+test('沒有設定下載網站時，桌面版不另外連線，連結指向本專案的發布頁', async () => {
+  const autoUpdater = new FakeAutoUpdater()
+  const requests = []
+  const updater = createAppUpdater({
+    app: { isPackaged: true, getVersion: () => '1.5.4' },
+    autoUpdater,
+    // 這裡丟出的錯誤會被吞掉，所以改成記下來再檢查
+    fetchImpl: async (url) => {
+      requests.push(String(url))
+      return { ok: false }
+    },
+  })
+
+  autoUpdater.emit('update-available', { version: '1.5.5' })
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(requests, [])
+  assert.match(updater.getState().releaseUrl, /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/tag\/v1\.5\.5$/)
+  assert.equal(/likeasuka|RootinTu/i.test(updater.getState().releaseUrl), false)
+
+  autoUpdater.emit('update-not-available', { version: '1.5.4' })
+  assert.match(updater.getState().releaseUrl, /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases$/)
+  assert.equal(/likeasuka|RootinTu/i.test(updater.getState().releaseUrl), false)
   updater.dispose()
 })
 
@@ -183,8 +210,9 @@ test('MSIX mode marks auto-update as unsupported and rejects manual download/ins
 test('unpackaged desktop mode falls back to read-only check preferring official site', async () => {
   const updater = createAppUpdater({
     app: { isPackaged: false, getVersion: () => '1.5.3' },
+    siteUrl: 'https://draw.example.com',
     fetchImpl: async (url) => {
-      if (String(url).includes('price.likeasuka.icu')) {
+      if (String(url).includes('draw.example.com')) {
         return {
           ok: true,
           json: async () => ({
@@ -192,7 +220,7 @@ test('unpackaged desktop mode falls back to read-only check preferring official 
             name: 'v1.5.5 - 官方引導站與直連更新',
             notes: '## 新特性\n- 官方直連高速更新',
             releaseDate: '2026-12-16T09:00:00Z',
-            siteUrl: 'https://price.likeasuka.icu',
+            siteUrl: 'https://draw.example.com',
           }),
         }
       }
@@ -206,5 +234,5 @@ test('unpackaged desktop mode falls back to read-only check preferring official 
   const state = await updater.checkForUpdates({ silent: false })
   assert.equal(state.status, 'available')
   assert.equal(state.latestVersion, '1.5.5')
-  assert.equal(state.releaseUrl, 'https://price.likeasuka.icu')
+  assert.equal(state.releaseUrl, 'https://draw.example.com')
 })

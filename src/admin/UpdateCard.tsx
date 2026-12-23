@@ -225,7 +225,7 @@ export function UpdateCard() {
         {info.status === 'idle' && (
           <p className="update-desc">
             {info.supported
-              ? '桌面版已對接官網高速更新源（price.likeasuka.icu，預設僅提示不自動偷跑流量，防止影響現場大螢幕）。點選右上角「檢查更新」可立即核對最新版本。'
+              ? '桌面版預設僅提示、不自動下載更新，防止影響現場大螢幕。點選右上角「檢查更新」可立即核對最新版本。'
               : '目前執行在非桌面安裝檔模式，支援線上檢查官網最新版本；如需一鍵增量更新，請使用 Windows 安裝檔執行。'}
           </p>
         )}
