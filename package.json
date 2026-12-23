@@ -1,7 +1,7 @@
 {
   "name": "lucky-night",
   "private": true,
-  "version": "1.5.6",
+  "version": "1.5.7",
   "type": "module",
   "main": "electron/main.js",
   "description": "星耀之夜 · 年會抽獎系統（React 版）",
