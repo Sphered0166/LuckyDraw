@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { Phase, SfxKey, Winner } from './types'
 import { CLIENT_ID, useStore, drawPool, prizeLimit } from './useStore'
 import { playSfx } from '../lib/audio'
+import { toastError } from '../components/Toast'
 import { uid } from '../lib/random'
 import { eligiblePeople } from '../lib/zones'
 import { nextGifts, winnerOf } from '../lib/gifts'
@@ -36,7 +37,8 @@ export type LiveMsg =
   | { t: 'hello'; from: string; role: Role }
   | { t: 'bye'; from: string; role: Role }
   | { t: 'syncRequest'; from: string }
-  | { t: 'phase'; from: string; intent: PhaseIntent; snapshot: LiveSnapshot }
+  /** round 有值時，這次重設只針對還停在那一輪的裝置（見 handleRoundRejected） */
+  | { t: 'phase'; from: string; intent: PhaseIntent; snapshot: LiveSnapshot; round?: string }
   | { t: 'stopRequest'; from: string; seq: number }
   | { t: 'cmd'; from: string; seq: number; cmd: CmdKind }
   | { t: 'dataInvalidate'; from: string; rev?: number }
@@ -66,6 +68,27 @@ export type Peer = { id: string; role: Role; lastSeen: number }
 
 const CHANNEL = 'lucky-night-live'
 const PEER_TTL = 9000
+/** 發現對方手上的狀態比較舊時，最快多久補報一次自己的狀態 */
+const CORRECTION_GAP = 1000
+const PHASES: readonly string[] = ['idle', 'rolling', 'done'] satisfies Phase[]
+
+/** 即時訊息來自網路上的其他裝置，內容不完整就不採用（少了 winners 會讓大螢幕整頁壞掉） */
+const isSnapshot = (value: unknown): value is LiveSnapshot => {
+  if (!value || typeof value !== 'object') return false
+  const s = value as Record<string, unknown>
+  return (
+    PHASES.includes(s.phase as string) &&
+    Array.isArray(s.winners) &&
+    Number.isFinite(s.clock) &&
+    typeof s.by === 'string' &&
+    typeof s.ownerId === 'string' &&
+    typeof s.roundId === 'string'
+  )
+}
+
+/** a 是不是比 b 新：比邏輯時鐘；時鐘相同時用視窗 ID 打破平局，保證各台最終收斂到同一份 */
+const isNewer = (a: LiveSnapshot, b: LiveSnapshot) =>
+  a.clock !== b.clock ? a.clock > b.clock : a.by !== b.by && a.by > b.by
 
 const emptySnapshot = (): LiveSnapshot => ({
   phase: 'idle',
@@ -110,8 +133,13 @@ export const useLive = create<LiveStore>((set, get) => {
   let autoStopTimer: ReturnType<typeof setTimeout> | null = null
   /** stopRequest / cmd 的計數，這兩類訊息不需要按新舊過濾 */
   let seq = 0
-  /** Lamport 邏輯時鐘，跨視窗可比（見 LiveSnapshot.clock 的說明） */
-  let clock = 0
+  /**
+   * Lamport 邏輯時鐘，跨視窗可比（見 LiveSnapshot.clock 的說明）。
+   * 從目前時間起算而不是 0：剛重新整理、還沒有人回應的視窗一開始抽獎，
+   * 時鐘就已經比其他裝置手上的舊狀態大，不會被久未同步的裝置蓋掉。
+   */
+  let clock = Date.now()
+  let lastCorrection = 0
   const peerMap = new Map<string, Peer>()
 
   const nextSeq = () => ++seq
@@ -131,11 +159,11 @@ export const useLive = create<LiveStore>((set, get) => {
   }
 
   /** 廣播一份新的即時狀態。本地時鐘 +1，所以新狀態一定比收到的舊狀態「新」。 */
-  const publish = (patch: Partial<LiveSnapshot>, intent: PhaseIntent = 'commit') => {
+  const publish = (patch: Partial<LiveSnapshot>, intent: PhaseIntent = 'commit', round?: string) => {
     clock += 1
     const snapshot = { ...get().snapshot, ...patch, clock, by: CLIENT_ID }
     set({ snapshot })
-    transport?.post({ t: 'phase', from: CLIENT_ID, intent, snapshot })
+    transport?.post({ t: 'phase', from: CLIENT_ID, intent, snapshot, ...(round ? { round } : {}) })
   }
 
   /**
@@ -147,6 +175,17 @@ export const useLive = create<LiveStore>((set, get) => {
    */
   const replySnapshot = () => {
     transport?.post({ t: 'phase', from: CLIENT_ID, intent: 'reply', snapshot: get().snapshot })
+  }
+
+  /**
+   * 對方報來的狀態比自己的舊：把自己這份補給它。
+   * 例行心跳只由大螢幕等少數裝置回報，它們自己漏接時，就靠收到的人這樣補回去。
+   */
+  const correctPeer = () => {
+    const now = Date.now()
+    if (now - lastCorrection < CORRECTION_GAP) return
+    lastCorrection = now
+    replySnapshot()
   }
 
   /** 負責回應例行心跳的裝置：大螢幕、本輪發起者；沒有大螢幕時由管理端代勞 */
@@ -165,16 +204,40 @@ export const useLive = create<LiveStore>((set, get) => {
     if (winners.length) publish({ winners })
   }
 
+  /**
+   * 這一輪的得主沒有通過電腦端的檢查（手機用了過期的名單或名額），記錄沒有寫入：
+   * 畫面不能停在一批不算數的得主上，回到待機重抽。
+   */
+  const handleRoundRejected = (event: Event) => {
+    const rounds = (event as CustomEvent<string[]>).detail ?? []
+    if (!rounds.length) return
+    toastError('名單或名額剛有變動，這一輪沒有採用，請再抽一次')
+    const snap = get().snapshot
+    if (snap.phase !== 'done' || !rounds.includes(snap.roundId)) return
+    // 只叫還停在這一輪的裝置回到待機。這台可能離線了一陣子才得知被退回，
+    // 大螢幕說不定已經在抽下一輪，不能連那一輪一起取消。
+    publish({ phase: 'idle', winners: [], ownerId: '', roundId: '', roundIndex: 0 }, 'reset', snap.roundId)
+  }
+
   /** 這份遠端快照有沒有資格覆蓋本地狀態 */
   const accepts = (incoming: LiveSnapshot, intent: PhaseIntent) => {
     const mine = get().snapshot
     // 明確要求重設：無條件接受（使用者點了重設就該重設）
     if (intent === 'reset') return true
-    // 報平安只在本地閒著的時候算數。本地有進行中的會話時，誰都別想把它抹掉。
-    if (intent === 'reply') return mine.phase === 'idle'
-    // 主動變更：比邏輯時鐘；時鐘相同時用視窗 ID 打破平局，保證兩端最終收斂到同一份
-    if (incoming.clock !== mine.clock) return incoming.clock > mine.clock
-    return incoming.by !== mine.by && incoming.by > mine.by
+    /*
+      報平安（reply）不能打斷這台正在滾動的抽獎，除非講的就是同一次滾動（別台已代為揭曉或重設）。
+      滾動是有人剛按下開始的結果；別台手上的狀態再「新」，也可能只是兩邊還沒同步過。
+    */
+    if (intent === 'reply' && mine.phase === 'rolling' && incoming.drawId !== mine.drawId) return false
+    /*
+      其餘一律比新舊。報平安不推進時鐘，帶的就是對方那份狀態產生時的時鐘，等於「晚到的那一次變更」，
+      所以和主動變更用同一把尺：
+        - 閒置視窗手上的舊狀態時鐘較小，蓋不掉別人進行中的抽獎；
+        - 漏接「回到待機」的裝置手上的舊畫面時鐘也較小，蓋不掉已經待機的大螢幕
+          （早先只看「本地是不是閒著」，大螢幕會被拉回上一輪的得主）；
+        - 反過來，漏接的那台會從別人的報平安補上最新狀態。
+    */
+    return isNewer(incoming, mine)
   }
 
   const flushPeers = () => {
@@ -202,9 +265,12 @@ export const useLive = create<LiveStore>((set, get) => {
     if (snap.phase !== 'rolling') return
 
     const data = useStore.getState()
-    const prize = data.prizes.find((p) => p.id === snap.prizeId) ?? data.prizes[0]
+    // 只抽開始滾動時選定的那個獎項。找不到（滾動中被刪除，或這台的獎項清單較舊）就取消這一輪；
+    // 絕不能退而求其次去抽清單裡的第一個獎項——那通常是特等獎。
+    const prize = data.prizes.find((p) => p.id === snap.prizeId)
     if (!prize) {
       publish({ phase: 'idle', winners: [] })
+      toastError('找不到這一輪要抽的獎項，已取消，請重新選擇獎項再抽')
       return
     }
 
@@ -295,10 +361,16 @@ export const useLive = create<LiveStore>((set, get) => {
         break
 
       case 'phase': {
+        if (!isSnapshot(msg.snapshot)) return
         const prev = get().snapshot
-        if (!accepts(msg.snapshot, msg.intent)) return
-        // 對齊邏輯時鐘：保證本地此後發出的狀態一定比剛收到的這份更新
+        // 對齊邏輯時鐘：不論採不採用，本地此後發出的狀態都要比看過的任何一份新
         clock = Math.max(clock, msg.snapshot.clock)
+        // 針對某一輪的重設：這台不是停在那一輪就不關它的事
+        if (msg.intent === 'reset' && msg.round && prev.roundId !== msg.round) return
+        if (!accepts(msg.snapshot, msg.intent)) {
+          if (msg.intent === 'reply' && isNewer(prev, msg.snapshot)) correctPeer()
+          return
+        }
         set({ snapshot: msg.snapshot })
         if (
           get().role === 'stage' &&
@@ -354,12 +426,14 @@ export const useLive = create<LiveStore>((set, get) => {
       const onUnload = () => transport?.post({ t: 'bye', from: CLIENT_ID, role })
       window.addEventListener('beforeunload', onUnload)
       window.addEventListener('lucky-night:round-conflict', handleRoundConflict)
+      window.addEventListener('lucky-night:round-rejected', handleRoundRejected)
       set({ ready: true })
 
       return () => {
         onUnload()
         window.removeEventListener('beforeunload', onUnload)
         window.removeEventListener('lucky-night:round-conflict', handleRoundConflict)
+        window.removeEventListener('lucky-night:round-rejected', handleRoundRejected)
         if (heartbeat) clearInterval(heartbeat)
         if (peerSweep) clearInterval(peerSweep)
         clearFallback()

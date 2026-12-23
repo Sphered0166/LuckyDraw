@@ -48,6 +48,8 @@ let applyingRemote = false
 let lastRev = 0
 let chain: Promise<void> = Promise.resolve()
 
+const REMOTE_SCOPE_HINT = '這台裝置只有遙控權限，名單、獎項與設定請在執行本程式的電腦上修改'
+
 type Refs = ReturnType<typeof snapshotRefs>
 
 function snapshotRefs() {
@@ -318,18 +320,25 @@ export function startPersistence(): () => void {
       if (res) {
         savedRev = res.rev
         const conflicts = res.conflictRounds ?? []
+        const rejected = res.rejectedRounds ?? []
+        const ignored = res.ignored ?? []
         const missed = res.rev !== expectedRev
         // 漏了別台的版本就不推進：下面這次補拉若失敗，輪詢仍會再補
         if (!missed) lastRev = res.rev
-        if (missed || conflicts.length || (res.recordsTotal ?? cur.records.length) !== cur.records.length) {
-          // 期間別台也存了檔、別台有這裡沒有的記錄，或同一輪已由別台開出：以伺服器為準（不能在 flush 裡等，會互相卡住）
+        // 有內容沒被採用時這台和伺服器已經不一致，而版本號可能沒變：
+        // 歸零讓輪詢一定會整份重拉，即使下面這次補拉失敗
+        if (rejected.length || ignored.length) lastRev = 0
+        if (missed || conflicts.length || rejected.length || ignored.length || (res.recordsTotal ?? cur.records.length) !== cur.records.length) {
+          // 期間別台也存了檔、別台有這裡沒有的記錄、同一輪已由別台開出，或這次有內容沒被採用：
+          // 以伺服器為準（不能在 flush 裡等，會互相卡住）
           setTimeout(() => {
             void reloadFromSource().then(() => {
               if (conflicts.length) window.dispatchEvent(new CustomEvent('lucky-night:round-conflict', { detail: conflicts }))
+              if (rejected.length) window.dispatchEvent(new CustomEvent('lucky-night:round-rejected', { detail: rejected }))
             })
           }, 0)
         }
-        useStorage.getState().patch({ saving: false, lastSavedAt: Date.now(), error: null })
+        useStorage.getState().patch({ saving: false, lastSavedAt: Date.now(), error: ignored.length ? REMOTE_SCOPE_HINT : null })
       } else {
         useStorage.getState().patch({ saving: false, error: '寫入 JSON 檔案失敗，請檢查本地服務是否在執行' })
         // 退回基線讓這批變更仍算「未儲存」，稍後重試

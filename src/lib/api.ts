@@ -41,6 +41,10 @@ export type SaveResult = {
   recordsTotal?: number
   /** 別台裝置已先開出結果的輪次，這次送出的同輪記錄沒有採用 */
   conflictRounds?: string[]
+  /** 這台是遙控裝置時：超出遙控權限、沒有寫入的欄位（見 server/remote-scope.js） */
+  ignored?: string[]
+  /** 這台是遙控裝置時：得主不合規則（名單或名額已變動）而整輪沒有採用的輪次 */
+  rejectedRounds?: string[]
 }
 
 export type UploadedAsset = {

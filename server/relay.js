@@ -18,6 +18,7 @@ import path from 'node:path'
 import { randomInt, randomUUID } from 'node:crypto'
 import { DATA_DIR, readAll, readJson, writeJson, writeSections } from './store.js'
 import { broadcastRaw } from './sse.js'
+import { canTake, giftPool, inZone, winLimit } from './rules.js'
 
 const FILE = path.join(DATA_DIR, 'relay.json')
 const ORDERS = new Set(['relay', 'list', 'shuffle'])
@@ -32,44 +33,15 @@ export class RelayError extends Error {
   }
 }
 
-/* ---------------- 資格與名額（規則與 src/lib/zones.ts、useStore.ts 一致） ---------------- */
+/* ---------------- 資格與名額（共用規則見 rules.js） ---------------- */
 
-const zonesOf = (person) => (Array.isArray(person.zones) ? person.zones : [])
-const inZone = (person, zone) => (zone === '' ? zonesOf(person).length === 0 : zonesOf(person).includes(zone))
-const canTake = (person, prize) => !prize.zones?.length || prize.zones.some((zone) => inZone(person, zone))
 const brief = ({ id, name, dept }) => ({ id, name, dept })
-
-/** 選定獎項中還沒抽出的獎品，left 為剩餘份數 */
-function giftPool(data, prizeIds) {
-  const used = new Map()
-  const count = (key) => used.set(key, (used.get(key) ?? 0) + 1)
-  for (const r of data.records) {
-    count(r.prizeId)
-    if (r.giftId) count(`${r.prizeId}/${r.giftId}`)
-  }
-  return data.prizes
-    .filter((prize) => prizeIds.includes(prize.id))
-    .flatMap((prize) => {
-      if (prize.giftItems?.length) {
-        return prize.giftItems.map((item) => ({
-          prize,
-          gift: item.name,
-          giftId: item.id,
-          left: item.qty - (used.get(`${prize.id}/${item.id}`) ?? 0),
-        }))
-      }
-      const total = Math.max(1, Math.floor(prize.total) || 1)
-      const limit = Number.isFinite(prize.maxDraw) ? Math.min(total, Math.floor(prize.maxDraw)) : total
-      return [{ prize, gift: prize.gift, left: limit - (used.get(prize.id) ?? 0) }]
-    })
-    .filter((g) => g.left > 0)
-}
 
 /** 目前還能出場的人：在選定分區、未達中獎上限、本場還沒出場或跳過，而且至少有一份他能抽的獎品 */
 function candidates(data, session, gifts = giftPool(data, session.prizeIds)) {
   const wins = new Map()
   for (const r of data.records) wins.set(r.person.id, (wins.get(r.person.id) ?? 0) + 1)
-  const limit = Math.max(1, Number(data.settings.draw?.maxWinsPerPerson) || 1)
+  const limit = winLimit(data)
   const out = new Set([...session.history.map((h) => h.person.id), ...session.skipped.map((s) => s.id)])
   const prizes = [...new Set(gifts.map((g) => g.prize))]
   return data.people.filter(
@@ -113,7 +85,8 @@ const outline = ({ id, stepId, title, step, history, current, peopleLeft, giftsL
 function view({ version, session, saved }) {
   const sessions = [...saved, ...(session ? [session] : [])].map(outline)
   if (!session) return { version, session: null, sessions }
-  const { queue, upcoming, history, ...rest } = session
+  // turn 是這一回合寫入中獎記錄用的代號，只留在電腦上：知道它就能搶先塞一筆記錄冒充這一回合的結果
+  const { queue, upcoming, history, turn, ...rest } = session
   return { version, sessions, session: { ...rest, upcoming, history: history.slice(-VIEW_LIMIT), done: history.length } }
 }
 
@@ -144,6 +117,12 @@ function save(session, data, saved = load().saved) {
 }
 
 export const relayView = () => view(load())
+
+/** 各場次目前回合的記錄代號；這些輪次只能由接力抽獎自己寫入 */
+export function relayTurns() {
+  const { session, saved } = load()
+  return [...saved, ...(session ? [session] : [])].map((s) => s.turn).filter(Boolean)
+}
 
 /** 切換場次前的提醒用：暫停期間獎品或人可能已在別處抽掉，每一場都重新計算 */
 export function relayViewFresh() {

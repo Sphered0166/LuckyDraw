@@ -229,10 +229,15 @@ function safeAssetId(id) {
   return /^[A-Za-z0-9._-]+$/.test(id) ? id : null
 }
 
+/** 簡報原檔會交給 PowerPoint 開啟，只能經由類型判定取得這個副檔名，不能單靠檔名 */
+const PPTX_EXT = '.pptx'
+
 export function saveAsset(buffer, mimeType, originalName = '') {
   ensureDirs()
+  // 瀏覽器有時不給類型（例如部分 .flac / .mov）：只在副檔名是認得的媒體格式時才沿用
   const fromName = path.extname(originalName).toLowerCase()
-  const ext = EXT_BY_TYPE[mimeType] || (fromName && fromName.length <= 6 ? fromName : '.bin')
+  const known = Object.hasOwn(MIME_BY_EXT, fromName) && fromName !== PPTX_EXT
+  const ext = EXT_BY_TYPE[mimeType] || (known ? fromName : '.bin')
   const id = `${randomUUID()}${ext}`
   fs.writeFileSync(path.join(ASSETS_DIR, id), buffer)
   return { id, size: buffer.length, mimeType }

@@ -12,6 +12,7 @@ import { readAll, writeSections, saveAsset, deleteAssetFile, assetPath } from '.
 import { createPresentationQueue } from './presentation-queue.js'
 import { readBody, sendJson } from './http.js'
 import { broadcastEvent } from './sse.js'
+import { findFlowStep } from './flow-steps.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PRESENTATION_LIMIT = 150 * 1024 * 1024
@@ -87,8 +88,9 @@ export async function handleDisplayTarget(req, res) {
         await executePresentationCommand('pause', source, 1)
         runningPresentations.delete(source)
       }
-      const flow = readAll().settings.flow
-      const active = flow?.steps?.find((step) => step.id === flow.activeStepId)
+      const { settings, prizes } = readAll()
+      const flow = settings.flow
+      const active = findFlowStep(flow, prizes, flow?.activeStepId)
       if (flow?.activeStepId && !['lottery', 'relay'].includes(active?.kind)) {
         const saved = writeSections({ settings: { flow: { ...flow, activeStepId: null, slideIndex: 0 } } })
         broadcastEvent('flow-changed', saved.rev)

@@ -29,7 +29,8 @@ import {
   setRemoteEnabled,
   verifyToken,
 } from './remote.js'
-import { RelayError, relayAction, relayView, relayViewFresh, resetRelay } from './relay.js'
+import { RelayError, relayAction, relayTurns, relayView, relayViewFresh, resetRelay } from './relay.js'
+import { scopeRemotePatch } from './remote-scope.js'
 import {
   handleUpdaterApi,
   notifyUpdaterState,
@@ -39,6 +40,8 @@ import {
 export { notifyUpdaterState, setPresentationFocusHandler, setUpdaterController, stopPresentations }
 
 const JSON_LIMIT = 32 * 1024 * 1024
+/** 遙控裝置只會送流程位置與一輪得主，用不到整份名單的容量 */
+const REMOTE_JSON_LIMIT = 8 * 1024 * 1024
 const ASSET_LIMIT = 200 * 1024 * 1024
 const LIVE_MSG_LIMIT = 512 * 1024
 /** 裝置清單只給電腦本機看，手機拿不到其他手機的資訊 */
@@ -47,7 +50,15 @@ function remoteInfoFor(req, auth) {
   return auth.local ? { ...info, devices: listDevices(onlineDeviceIds()) } : info
 }
 
+const REMOTE_RELAY_ACTIONS = new Set(['press', 'skip', 'end', 'enter', 'pause'])
 const LIVE_TYPES = new Set(['hello', 'bye', 'syncRequest', 'phase', 'stopRequest', 'cmd', 'dataInvalidate'])
+
+/** 檔案的上傳、刪除與簡報匯入只限執行本程式的電腦；回傳 true 代表已回絕 */
+function refuseRemoteFileChange(res, auth) {
+  if (auth.local) return false
+  sendJson(res, 403, { error: '僅本機電腦可以上傳、刪除檔案或匯入簡報' })
+  return true
+}
 
 /**
  * 處理 /api/* 請求。
@@ -184,11 +195,14 @@ export async function handleApi(req, res) {
         return true
       }
       if (req.method === 'PATCH' || req.method === 'PUT') {
-        const raw = await readBody(req, JSON_LIMIT)
-        const patch = JSON.parse(raw.toString('utf8') || '{}')
+        const raw = await readBody(req, auth.local ? JSON_LIMIT : REMOTE_JSON_LIMIT)
+        const input = JSON.parse(raw.toString('utf8') || '{}')
+        // 遙控裝置只能寫入遙控需要的部分（見 remote-scope.js）；電腦本機不受限制
+        const scoped = auth.local ? null : scopeRemotePatch(input, readAll(), relayTurns())
+        const patch = scoped ? scoped.patch : input
         const recordsCleared = Array.isArray(patch.records) && patch.records.length === 0 && readAll().records.length > 0
         const result = writeSections(patch)
-        sendJson(res, 200, result)
+        sendJson(res, 200, scoped ? { ...result, ignored: scoped.ignored, rejectedRounds: scoped.rejectedRounds } : result)
         if (recordsCleared) {
           broadcastEvent('records-cleared', result.rev)
           resetRelay()
@@ -206,6 +220,11 @@ export async function handleApi(req, res) {
       }
       if (req.method === 'POST') {
         const input = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8') || '{}')
+        // 遙控器只有按鈕、跳過、切換環節與結束；自訂場次、刪除進度等只能在電腦上做
+        if (!auth.local && !REMOTE_RELAY_ACTIONS.has(input?.action)) {
+          sendJson(res, 403, { error: '這個操作只能在執行本程式的電腦上進行', state: relayView() })
+          return true
+        }
         try {
           sendJson(res, 200, relayAction(input))
         } catch (error) {
@@ -228,12 +247,14 @@ export async function handleApi(req, res) {
     }
 
     if (pathname === '/api/presentations' && req.method === 'POST') {
+      if (refuseRemoteFileChange(res, auth)) return true
       await handlePresentationUpload(req, res, url)
       return true
     }
 
     /* ---------------- 資源檔案 ---------------- */
     if (pathname === '/api/assets' && req.method === 'POST') {
+      if (refuseRemoteFileChange(res, auth)) return true
       const buffer = await readBody(req, ASSET_LIMIT)
       if (!buffer.length) {
         sendJson(res, 400, { error: '空檔案' })
@@ -261,6 +282,7 @@ export async function handleApi(req, res) {
       }
 
       if (req.method === 'DELETE') {
+        if (refuseRemoteFileChange(res, auth)) return true
         const ok = deleteAssetFile(id)
         sendJson(res, ok ? 200 : 404, { ok })
         return true
