@@ -95,3 +95,39 @@ test('把獎項移到別處會帶著設定；正在進行的環節不能移', ()
   assert.equal(taken.flow.steps.length, 2)
   assert.equal(takePrizeStep({ ...s().flow, activeStepId: c.id }, 'c'), null)
 })
+
+const withBatch = (flow, prizeId, batch) => ({ ...flow, steps: flow.steps.map((x) => (x.prizeId === prizeId ? { ...x, batch } : x)) })
+const slides = { id: 'deck', kind: 'slides', title: '開場簡報', slideAssetIds: [] }
+
+test('每輪人數：還沒進到該獎項的環節（剛啟動、停在簡報）也照流程設定', () => {
+  const flow = withBatch({ ...s().flow, steps: [slides, ...s().flow.steps] }, 'c', 5)
+  load({ ...flow, activeStepId: null }, { selectedPrizeId: 'c' })
+  s().syncBatchToPrize()
+  assert.equal(s().batch, 5, '沒有進行中的環節')
+  s().activateFlowStep('deck')
+  s().syncBatchToPrize()
+  assert.equal(s().batch, 5, '停在簡報環節')
+  s().setSelectedPrize('b')
+  assert.equal(s().batch, 10, '沒設定每輪人數的獎項仍是一次抽完')
+})
+
+test('每輪人數：改了流程設定，選中獎項的本輪人數立刻跟著改；別台同步過來的以存檔的數字為準', () => {
+  load(s().flow, { selectedPrizeId: 'c' })
+  assert.equal(s().batch, 30)
+  s().setFlow(withBatch(s().flow, 'c', 6))
+  assert.equal(s().batch, 6, '本機修改')
+  s().applyRemote({ flow: withBatch(JSON.parse(JSON.stringify(s().flow)), 'c', 4), batch: 4 })
+  assert.equal(s().batch, 4, '別台裝置修改後，流程與本輪人數一起同步過來')
+  s().stepBatch(-1)
+  s().setFlow(withBatch(s().flow, 'b', 2))
+  assert.equal(s().batch, 3, '改的是別的獎項：保留手動調過的人數')
+})
+
+test('每輪人數：存檔裡的本輪人數和流程設定不一致（舊版留下的資料）時，啟動對齊後兩邊不同，才會寫回存檔', () => {
+  const flow = withBatch(JSON.parse(JSON.stringify(s().flow)), 'c', 5)
+  load(flow, { selectedPrizeId: 'c', batch: 30 })
+  load(flow, { selectedPrizeId: 'c', batch: 30 })
+  assert.equal(s().batch, 30, '同步只照存檔的數字，不自己改')
+  s().syncBatchToPrize()
+  assert.equal(s().batch, 5)
+})

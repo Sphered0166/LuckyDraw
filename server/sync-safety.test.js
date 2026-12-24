@@ -185,7 +185,7 @@ beforeEach(async () => {
   while (devices.length) devices.pop().close()
   await fetch(`${base}/api/state`, {
     method: 'PATCH',
-    body: JSON.stringify({ people, prizes, records: [], settings: { selectedPrizeId: 'p', batch: 5, draw: { ...readFile('settings').draw, batchMax: 5, soundOnDraw: false } } }),
+    body: JSON.stringify({ people, prizes, records: [], settings: { selectedPrizeId: 'p', batch: 5, roster: { hasId: true, hasDept: true, zones: [] }, draw: { ...readFile('settings').draw, batchMax: 5, soundOnDraw: false } } }),
   })
 })
 const rounds = () => new Set(readFile('records').map((r) => r.round)).size
@@ -744,4 +744,16 @@ test('收到格式不對的即時訊息：畫面維持原狀', { timeout: 20000 
   assert.deepEqual([...stage.live.snapshot.winners], [])
   await drawOnce(stage) // 壞訊息帶的超大時鐘不影響之後的抽獎
   await until(() => readFile('records').length === 5, '照常開獎')
+})
+
+test('名單設定、分區與單筆新增的人會存檔，並同步到其他裝置', { timeout: 20000 }, async () => {
+  const admin = await device('admin')
+  const stage = await device('stage')
+  admin.data.updateRoster({ hasId: false })
+  assert.equal(admin.data.addZone('資深').ok, true)
+  assert.equal(admin.data.addPerson({ name: '臨時加入', zones: ['資深'] }).ok, true)
+  await until(() => readFile('people').some((p) => p.name === '臨時加入'), '新增的人寫入')
+  assert.deepEqual(readFile('settings').roster, { hasId: false, hasDept: true, zones: ['資深'] })
+  await until(() => stage.data.roster.hasId === false && stage.data.people.some((p) => p.name === '臨時加入'), '大螢幕同步')
+  assert.deepEqual([...stage.data.roster.zones], ['資深'])
 })

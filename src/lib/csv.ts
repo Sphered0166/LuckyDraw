@@ -1,4 +1,4 @@
-import type { Person, WinRecord } from '../store/types'
+import type { Person, RosterSettings, WinRecord } from '../store/types'
 import { nameKey, normalizeZone, parseZones, zonesOf } from './zones.ts'
 import { shortId } from './random.ts'
 
@@ -49,7 +49,16 @@ export type ImportOptions = {
   zone?: string
   /** true = 以這份名單取代現有人員原本的分區；false = 保留原有分區再加上新的 */
   replaceZones?: boolean
+  /** 這份名單有哪些欄位；沒勾選的欄位不讀（表頭裡有也一樣）。預設工號與部門都有 */
+  fields?: RosterFields
 }
+
+export type RosterFields = { id: boolean; dept: boolean }
+
+const fieldsOf = (roster?: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>): RosterFields => ({
+  id: roster?.hasId !== false,
+  dept: roster?.hasDept !== false,
+})
 
 /* ------------------------------------------------------------------ */
 /* 表頭識別                                                             */
@@ -106,7 +115,8 @@ function detectHeader(fields: readonly string[]): ColumnMap | null {
  *
  * 列的取法分兩種：
  * - 首行被識別為表頭 → 按表頭給出的列序取值，順序任意（Excel 裡工號在前很常見）
- * - 沒識別到表頭 → 退回固定順序「姓名,部門,工號」，部門與工號可省略
+ * - 沒識別到表頭 → 退回固定順序「姓名,部門,工號」，部門與工號可省略；
+ *   名單設定沒勾選的欄位會從這個順序拿掉（例如沒有部門就是「姓名,工號」）
  *   （分區只從表頭辨識，不猜第四欄是什麼）
  *
  * 同一個人的判斷：
@@ -120,7 +130,9 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
   const byLooseId = new Map<string, Entry>()
   const byName = new Map<string, Entry[]>()
   const looseId = (id: string, name: string) => `${nameKey(id).replace(/^0+(?=\d+$)/, '')}|${nameKey(name)}`
-  const nameDept = (name: string, dept: string) => `${nameKey(name)}|${nameKey(dept)}`
+  const use = options.fields ?? { id: true, dept: true }
+  // 名單沒有部門欄時只看姓名：名單中的人即使原本帶著部門，也無從分辨
+  const nameDept = (name: string, dept: string) => `${nameKey(name)}|${use.dept ? nameKey(dept) : ''}`
   const register = (entry: Entry) => {
     const { id, name, dept } = entry.person
     byId.set(id, entry)
@@ -130,6 +142,7 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
   }
   for (const person of existing) register({ person, zones: new Set(zonesOf(person)), isNew: false, replaced: false })
 
+  const plain: ColumnMap = { name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 }
   const targetZone = normalizeZone(options.zone)
   const conflicts: string[] = []
   const ambiguous: string[] = []
@@ -152,9 +165,10 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
       }
     }
 
-    const name = ((header ? fields[header.name] : fields[0]) ?? '').trim().slice(0, 30)
-    const dept = ((header ? fields[header.dept] : fields[1]) ?? '').trim().slice(0, 40)
-    const id = ((header ? fields[header.id] : fields[2]) ?? '').trim().slice(0, 60)
+    const cols = header ?? plain
+    const name = (fields[cols.name] ?? '').trim().slice(0, 30)
+    const dept = use.dept ? (fields[cols.dept] ?? '').trim().slice(0, 40) : ''
+    const id = use.id ? (fields[cols.id] ?? '').trim().slice(0, 60) : ''
     if (!name) continue
     // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
     if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
@@ -217,16 +231,30 @@ export function demoPeople(count = 300): Person[] {
   }))
 }
 
+/** 開頭是公式符號（含全形、Tab 與換行）的內容前面加單引號，試算表才不會當成公式執行 */
 const csvCell = (value: unknown) =>
-  '"' + String(value ?? '').replace(/^[=+@-]/, "'$&").replace(/"/g, '""') + '"'
+  '"' + String(value ?? '').replace(/^[=+@\-\t\r\n＝＋－＠]/, "'$&").replace(/"/g, '""') + '"'
 
-export function recordsToCsv(records: readonly WinRecord[]): string {
+const toCsv = (rows: readonly (readonly unknown[])[]) => '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+
+/** 參與名單；沒勾選的欄位不輸出 */
+export function peopleToCsv(people: readonly Person[], roster?: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>): string {
+  const use = fieldsOf(roster)
+  const pick = (dept: string, id: string) => [...(use.dept ? [dept] : []), ...(use.id ? [id] : [])]
+  return toCsv([
+    ['姓名', ...pick('部門', '工號'), '分區'],
+    ...people.map((p) => [p.name, ...pick(p.dept, p.id), zonesOf(p).join('、')]),
+  ])
+}
+
+export function recordsToCsv(records: readonly WinRecord[], roster?: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>): string {
+  const use = fieldsOf(roster)
+  const pick = (dept: string, id: string) => [...(use.dept ? [dept] : []), ...(use.id ? [id] : [])]
   const rows: (string | number)[][] = [
-    ['姓名', '部門', '工號', '獎項', '獎品', '輪次', '中獎時間', '場次'],
+    ['姓名', ...pick('部門', '工號'), '獎項', '獎品', '輪次', '中獎時間', '場次'],
     ...records.map((r) => [
       r.person.name,
-      r.person.dept,
-      r.person.id,
+      ...pick(r.person.dept, r.person.id),
       r.prizeName,
       r.gift,
       r.round,
@@ -234,11 +262,12 @@ export function recordsToCsv(records: readonly WinRecord[]): string {
       r.relayTitle ?? '一般抽獎',
     ]),
   ]
-  return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+  return toCsv(rows)
 }
 
-export function downloadCsv(records: readonly WinRecord[], filename = '年會中獎名單.csv') {
-  const blob = new Blob([recordsToCsv(records)], { type: 'text/csv;charset=utf-8' })
+/** 把 CSV 內容存成檔案（由瀏覽器下載） */
+export function saveCsv(csv: string, filename: string) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

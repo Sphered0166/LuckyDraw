@@ -41,7 +41,8 @@ export function RelayConfigFields({
   const records = useStore((s) => s.records)
   const draw = useStore((s) => s.draw)
   const used = useUsedCounts()
-  const zones = useMemo(() => listZones(people, prizes), [people, prizes])
+  const definedZones = useStore((s) => s.roster.zones)
+  const zones = useMemo(() => listZones(people, prizes, definedZones), [people, prizes, definedZones])
   const { order, zone, prizeIds } = value
 
   const [plan, setPlan] = useState<RelayPlan | null>(null)

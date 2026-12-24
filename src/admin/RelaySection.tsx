@@ -109,6 +109,7 @@ const STEP_TEXT: Record<RelaySession['step'], string> = {
 
 function Running({ session, next }: { session: RelaySession; next: (() => void) | null }) {
   const send = useRelay((s) => s.send)
+  const showDept = useStore((s) => s.roster.hasDept)
   const rolling = session.step.startsWith('rolling')
   const end = async () => {
     const ok = await askConfirm({
@@ -124,7 +125,7 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
     session.step === 'result' && last
       ? `${last.person.name} 抽到 ${last.gift}`
       : session.current
-        ? `${session.current.name}${session.current.dept ? ` · ${session.current.dept}` : ''}`
+        ? `${session.current.name}${showDept && session.current.dept ? ` · ${session.current.dept}` : ''}`
         : ''
 
   return (
@@ -182,7 +183,7 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
 
       {session.upcoming.length > 0 && (
         <Section title="接下來" sub={`${session.peopleLeft} 人${session.peopleLeft > session.upcoming.length ? `，顯示前 ${session.upcoming.length} 位` : ''}`}>
-          <ol className="relay-list">{session.upcoming.map((p) => <li key={p.id}>{p.name}{p.dept && <small> {p.dept}</small>}</li>)}</ol>
+          <ol className="relay-list">{session.upcoming.map((p) => <li key={p.id}>{p.name}{showDept && p.dept && <small> {p.dept}</small>}</li>)}</ol>
         </Section>
       )}
       {session.history.length > 0 && (

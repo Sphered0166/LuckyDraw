@@ -220,6 +220,16 @@ export type StageCopy = {
   footerBrand: string
 }
 
+/** 這次活動的名單設定 */
+export type RosterSettings = {
+  /** 名單有沒有工號欄；沒有時工號由系統自動產生，畫面與匯出都不顯示 */
+  hasId: boolean
+  /** 名單有沒有部門欄；沒有時不顯示部門，也不套用部門保底 */
+  hasDept: boolean
+  /** 事先設定的分區，依設定順序 */
+  zones: string[]
+}
+
 export type LotteryData = {
   copy: StageCopy
   people: Person[]
@@ -234,6 +244,7 @@ export type LotteryData = {
   batch: number
   /** 主持人手動推進的演出流程。 */
   flow: EventFlow
+  roster: RosterSettings
 }
 
 export type Phase = 'idle' | 'rolling' | 'done'

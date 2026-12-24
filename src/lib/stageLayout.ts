@@ -27,6 +27,8 @@ export interface StageWallLayoutInput {
   mode?: StageWallMode
   /** 卡片下方是否要多顯示獎品名稱（多種獎品），預留兩行高度 */
   hasGift?: boolean
+  /** 名單沒有工號時傳 false：一律不留工號那一行 */
+  showId?: boolean
 }
 
 export interface StageWallLayout {
@@ -232,10 +234,14 @@ function fitPageBest(
   isGrandDone: boolean,
   mode: StageWallMode,
   hasGift: boolean,
+  showId: boolean,
 ): (Omit<StageWallLayout, 'perPage' | 'pageCount'> & { fits: boolean }) | null {
   const hero = (isWinners || mode === 'showcase') && pageItems <= 3
   if (hero) {
     return solveSinglePage(pageItems, innerW, innerH, sidePad, minAvatar, true, isGrandDone, mode, true, hasGift)
+  }
+  if (!showId) {
+    return solveSinglePage(pageItems, innerW, innerH, sidePad, minAvatar, isWinners, isGrandDone, mode, true, hasGift)
   }
 
   // 先嚐試展示「姓名 + 部門 + 工號」；若放不下或頭像明顯偏小，則切到緊湊態隱藏工號換取更大頭像
@@ -256,7 +262,7 @@ function fitPageBest(
  * 當容器尚未完成測量（width/height <= 0）時返回 null，由 CSS 備援樣式渲染。
  */
 export function computeStageWallLayout(input: StageWallLayoutInput): StageWallLayout | null {
-  const { count, width, height, isWinners, isGrandDone = false, mode = 'stage', hasGift = false } = input
+  const { count, width, height, isWinners, isGrandDone = false, mode = 'stage', hasGift = false, showId = true } = input
   if (count <= 0 || width <= 0 || height <= 0) return null
 
   const sidePad = 10
@@ -268,7 +274,7 @@ export function computeStageWallLayout(input: StageWallLayoutInput): StageWallLa
   // 1. 全螢幕名單模式（showcase）：以投影級可讀下限為底線，單頁放得下則鋪滿放大，放不下則自動均衡分頁
   if (mode === 'showcase') {
     const minAvatar = showcaseMinAvatarFor(width, height)
-    const single = fitPageBest(count, innerW, innerH, sidePad, minAvatar, isWinners, isGrandDone, 'showcase', hasGift)
+    const single = fitPageBest(count, innerW, innerH, sidePad, minAvatar, isWinners, isGrandDone, 'showcase', hasGift, showId)
     if (single) {
       const { fits: _fits, ...rest } = single
       return { ...rest, perPage: count, pageCount: 1 }
@@ -277,7 +283,7 @@ export function computeStageWallLayout(input: StageWallLayoutInput): StageWallLa
     // 尋找最少頁數 pageCount，使每頁 perPage = ceil(count / pageCount) 均達到 >= minAvatar 的清晰大尺寸
     for (let pageCount = 2; pageCount <= count; pageCount++) {
       const perPage = Math.ceil(count / pageCount)
-      const paged = fitPageBest(perPage, innerW, innerH, sidePad, minAvatar, isWinners, isGrandDone, 'showcase', hasGift)
+      const paged = fitPageBest(perPage, innerW, innerH, sidePad, minAvatar, isWinners, isGrandDone, 'showcase', hasGift, showId)
       if (paged) {
         const { fits: _fits, ...rest } = paged
         return { ...rest, perPage, pageCount }
@@ -285,7 +291,7 @@ export function computeStageWallLayout(input: StageWallLayoutInput): StageWallLa
     }
 
     // 極端極窄/極矮視口備援（單卡都小於 minAvatar 時，降級到 48px 放 1 張/多張可滾）
-    const tiny = fitPageBest(count, innerW, innerH, sidePad, 48, isWinners, isGrandDone, 'showcase', hasGift)
+    const tiny = fitPageBest(count, innerW, innerH, sidePad, 48, isWinners, isGrandDone, 'showcase', hasGift, showId)
     if (tiny) {
       const { fits: _fits, ...rest } = tiny
       return { ...rest, perPage: count, pageCount: 1 }
@@ -293,7 +299,7 @@ export function computeStageWallLayout(input: StageWallLayoutInput): StageWallLa
   }
 
   // 2. 常規舞台模式（stage）：優先一個畫面放下，極端人數達到最小可讀字號後允許縱向頂部對齊滾動
-  const singleStage = fitPageBest(count, innerW, innerH, sidePad, STAGE_MIN_AVATAR, isWinners, isGrandDone, mode, hasGift)
+  const singleStage = fitPageBest(count, innerW, innerH, sidePad, STAGE_MIN_AVATAR, isWinners, isGrandDone, mode, hasGift, showId)
   if (singleStage) {
     const { fits: _fits, ...rest } = singleStage
     return { ...rest, perPage: count, pageCount: 1 }

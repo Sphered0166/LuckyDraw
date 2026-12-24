@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { nativePageOf, startIndexOf, stepTitle } from '../lib/flow'
 import { giftLabel, winnerText } from '../lib/gifts'
+import { useStore } from '../store/useStore'
 import { relayStatus, relaySummary, useRelay } from '../store/relay'
 import { RelayButton } from '../components/RelayButton'
 import type { EventFlow, FlowDeck, FlowStep, Phase, Prize, Winner } from '../store/types'
@@ -50,6 +51,7 @@ export function RemoteFlowTab({
   onDraw: () => Promise<void>
   onOpenLotteryTab: () => void
 }) {
+  const showDept = useStore((s) => s.roster.hasDept)
   const [playerDeckId, setPlayerDeckId] = useState('')
   const [playerPage, setPlayerPage] = useState(1)
   const { session: relay, sessions } = useRelay((s) => s.view)
@@ -152,7 +154,7 @@ export function RemoteFlowTab({
           <div className="remote-winners">
             {winners.map((w) => (
               <span className="remote-winner-chip" key={w.id}>
-                {winnerText(w)}
+                {winnerText(w, showDept)}
               </span>
             ))}
           </div>

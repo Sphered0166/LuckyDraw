@@ -1,4 +1,4 @@
-import { prizeLimit } from '../store/useStore'
+import { prizeLimit, useStore } from '../store/useStore'
 import type { DeptDrawStrategyInfo } from '../lib/draw'
 import { giftLabel, winnerText } from '../lib/gifts'
 import type { CmdKind } from '../store/live'
@@ -52,6 +52,7 @@ export function RemoteLotteryTab({
   onAskReset: () => void
   onReturnToStage: () => Promise<void>
 }) {
+  const showDept = useStore((s) => s.roster.hasDept)
   const relay = useRelaySession()
   return (
     <>
@@ -127,7 +128,7 @@ export function RemoteLotteryTab({
             <div className="remote-winners">
               {(phase === 'done' && winners.length > 0 ? winners : prizeWinners).map((w, i) => (
                 <span className="remote-winner-chip" key={`${w.id}-${i}`}>
-                  {winnerText(w)}
+                  {winnerText(w, showDept)}
                 </span>
               ))}
             </div>

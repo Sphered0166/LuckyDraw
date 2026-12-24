@@ -65,6 +65,7 @@ export default function StagePage() {
   const stepBatch = useStore((s) => s.stepBatch)
   const updateDraw = useStore((s) => s.updateDraw)
   const syncBatchToPrize = useStore((s) => s.syncBatchToPrize)
+  const rosterHasId = useStore((s) => s.roster.hasId)
 
   const usedCounts = useUsedCounts()
   const prize = useCurrentPrize()
@@ -562,8 +563,9 @@ export default function StagePage() {
         isWinners: isWinnerWall,
         isGrandDone: grandDone,
         hasGift: isWinnerWall && showcasePeople.some((p) => p.gift),
+        showId: rosterHasId,
       }),
-    [showcasePeople, seats, wallViewport.width, wallViewport.height, isWinnerWall, grandDone],
+    [showcasePeople, seats, wallViewport.width, wallViewport.height, isWinnerWall, grandDone, rosterHasId],
   )
 
   const wallStyle = useMemo(() => wallStyleFromLayout(wallLayout), [wallLayout])
@@ -601,9 +603,10 @@ export default function StagePage() {
             isGrandDone: grandDone,
             mode: 'showcase',
             hasGift: showcasePeople.some((p) => p.gift),
+            showId: rosterHasId,
           })
         : null,
-    [showcaseActive, showcasePeople, showcaseViewport.width, showcaseViewport.height, isTierFullscreenRolling, grandDone],
+    [showcaseActive, showcasePeople, showcaseViewport.width, showcaseViewport.height, isTierFullscreenRolling, grandDone, rosterHasId],
   )
   const totalShowcasePages = isTierFullscreenRolling ? 1 : (showcaseLayout?.pageCount ?? 1)
   const safeShowcasePage = Math.min(showcasePage, Math.max(0, totalShowcasePages - 1))

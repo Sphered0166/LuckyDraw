@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useStore, roundCount } from '../store/useStore'
 import { useLive } from '../store/live'
-import { downloadCsv } from '../lib/csv'
+import { recordsToCsv, saveCsv } from '../lib/csv'
 import { toast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Section } from './ui'
@@ -10,6 +10,8 @@ export function RecordsSection() {
   const records = useStore((s) => s.records)
   const prizes = useStore((s) => s.prizes)
   const clearRecords = useStore((s) => s.clearRecords)
+  const roster = useStore((s) => s.roster)
+  const identityHeader = [roster.hasDept && '部門', roster.hasId && '工號'].filter(Boolean).join(' / ')
   const resetLive = useLive((s) => s.resetLive)
 
   const [filter, setFilter] = useState('all')
@@ -35,8 +37,8 @@ export function RecordsSection() {
       .reverse()
       .filter((r) => filter === 'all' || r.prizeId === filter)
       .filter((r) => relay === 'all' || (r.relayId ?? '') === relay)
-      .filter((r) => !q || `${r.person.name}${r.person.dept}${r.person.id}${r.prizeName}${r.gift}`.toLowerCase().includes(q))
-  }, [records, filter, relay, query])
+      .filter((r) => !q || `${r.person.name}${roster.hasDept ? r.person.dept : ''}${roster.hasId ? r.person.id : ''}${r.prizeName}${r.gift}`.toLowerCase().includes(q))
+  }, [records, filter, relay, query, roster])
 
   return (
     <>
@@ -50,7 +52,7 @@ export function RecordsSection() {
               className="btn btn-outline btn-sm"
               disabled={!records.length}
               onClick={() => {
-                downloadCsv(records)
+                saveCsv(recordsToCsv(records, roster), '年會中獎名單.csv')
                 toast('已匯出中獎名單 CSV')
               }}
             >
@@ -87,7 +89,7 @@ export function RecordsSection() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜尋姓名 / 部門 / 工號 / 獎品"
+            placeholder={`搜尋${['姓名', roster.hasDept && '部門', roster.hasId && '工號', '獎品'].filter(Boolean).join(' / ')}`}
             style={{ maxWidth: 300 }}
           />
           <span style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>
@@ -100,7 +102,7 @@ export function RecordsSection() {
             <thead>
               <tr>
                 <th>姓名</th>
-                <th>部門 / 工號</th>
+                {identityHeader && <th>{identityHeader}</th>}
                 <th>獎項</th>
                 <th>獎品</th>
                 <th>場次</th>
@@ -110,7 +112,7 @@ export function RecordsSection() {
             <tbody>
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="empty">
+                  <td colSpan={identityHeader ? 6 : 5} className="empty">
                     {records.length ? '沒有符合的記錄' : '還沒有中獎記錄，去控制台開啟第一輪幸運吧'}
                   </td>
                 </tr>
@@ -118,9 +120,11 @@ export function RecordsSection() {
               {filtered.map((r) => (
                 <tr key={r.id}>
                   <td>{r.person.name}</td>
-                  <td style={{ color: 'var(--muted)' }}>
-                    {r.person.dept || '—'} / {r.person.id}
-                  </td>
+                  {identityHeader && (
+                    <td style={{ color: 'var(--muted)' }}>
+                      {[roster.hasDept && (r.person.dept || '—'), roster.hasId && r.person.id].filter(Boolean).join(' / ')}
+                    </td>
+                  )}
                   <td>
                     <span className="badge">{r.prizeName}</span>
                   </td>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useStore, prizeLimit } from '../store/useStore'
+import { useStore, deptCoverageOn, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
 import { RelayButton } from '../components/RelayButton'
 import { useRelaySession } from '../store/relay'
@@ -36,6 +36,8 @@ export function ConsoleSection() {
   const effective = useEffectiveBatch()
   const usedCounts = useUsedCounts()
   /** 目前這一輪的部門保底 / 一至四等獎提權 / 二至四等獎不重複部門策略（特等獎純隨機） */
+  const deptCoverage = useStore(deptCoverageOn)
+  const showDept = useStore((s) => s.roster.hasDept)
   const isBoostPrize = useMemo(() => isBoostEligiblePrize(prizes, prize.id), [prizes, prize.id])
   const uniqueDept = useMemo(() => isUniqueDeptPrize(prizes, prize.id), [prizes, prize.id])
   const deptStrategy = useMemo(
@@ -45,11 +47,11 @@ export function ConsoleSection() {
         allPeople: eligiblePeople(people, prize),
         records,
         effective,
-        enabled: draw.deptCoverage,
+        enabled: deptCoverage,
         isBoostPrize,
         uniqueDept,
       }),
-    [pool, people, prize, records, effective, draw.deptCoverage, isBoostPrize, uniqueDept],
+    [pool, people, prize, records, effective, deptCoverage, isBoostPrize, uniqueDept],
   )
 
   const phase = useLive((s) => s.snapshot.phase)
@@ -220,7 +222,7 @@ export function ConsoleSection() {
             <div className="winner-preview" style={{ marginTop: 0 }}>
               {previewWinners.map((w, i) => (
                 <span className="chip" key={`${w.id}-${i}`}>
-                  {winnerText(w)}
+                  {winnerText(w, showDept)}
                 </span>
               ))}
             </div>

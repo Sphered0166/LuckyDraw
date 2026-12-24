@@ -245,7 +245,67 @@
 }
 
 .zone-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid #e4bf7938;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-dim);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
   cursor: var(--cursor-popper);
+}
+
+/* 這個人屬於這個分區 */
+.zone-chips .chip.on {
+  border-color: #e4bf79b0;
+  background: #e4bf7924;
+  color: #fbe8c4;
+}
+
+.zone-chips .chip:not(.is-static):hover {
+  border-color: #e4bf7990;
+  color: #fbe8c4;
+}
+
+/* 名單設定裡的分區清單：不是開關，只顯示名稱、人數與刪除 */
+.zone-chips .chip.is-static {
+  padding: 5px 6px 5px 12px;
+  color: #fbe8c4;
+  font-size: 13px;
+  cursor: default;
+}
+
+.zone-chips .chip.is-static small {
+  color: var(--muted-dim);
+  font-size: 11.5px;
+}
+
+.zone-chips .chip.is-static button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: var(--cursor-popper);
+}
+
+.zone-chips .chip.is-static button:hover {
+  background: #ffffff1a;
+  color: var(--danger-text);
+}
+
+.th-note {
+  margin-left: 6px;
+  color: var(--muted-dim);
+  font-weight: 400;
 }
 
 .zone-select {

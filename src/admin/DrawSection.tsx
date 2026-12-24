@@ -7,6 +7,7 @@ export function DrawSection() {
   const draw = useStore((s) => s.draw)
   const updateDraw = useStore((s) => s.updateDraw)
   const people = useStore((s) => s.people)
+  const hasDept = useStore((s) => s.roster.hasDept)
   /** 合併 <5 人小部門後的有效保底分組數 —— 決定「部門保底」要到多少人一輪才會生效 */
   const deptPart = useMemo(() => partitionMergedDeptGroups(people), [people])
   const deptCount = deptPart.groups.size
@@ -67,7 +68,7 @@ export function DrawSection() {
           實際人數還會受上面這個上限、剩餘名額與可抽人數限制，取最小值。
         </p>
 
-        {draw.deptCoverage && deptCount > 0 && draw.batchMax < deptCount && (
+        {hasDept && draw.deptCoverage && deptCount > 0 && draw.batchMax < deptCount && (
           <p style={{ fontSize: 12.5, color: 'var(--danger-text)', lineHeight: 1.7 }}>
             ⚠ 目前上限 {draw.batchMax} 人，低於名單合併後的 {deptCount} 個保底分組
             {deptPart.smallDeptNames.size > 0
@@ -118,6 +119,12 @@ export function DrawSection() {
           className="hint"
           style={{ fontSize: 12.5, color: 'var(--muted-dim)', marginTop: 14, lineHeight: 1.7 }}
         >
+          {!hasDept && (
+            <>
+              <b style={{ color: 'var(--danger-text)' }}>這次名單沒有部門欄（見「名單管理」的名單設定），部門保底與平衡提權不會生效。</b>
+              <br />
+            </>
+          )}
           <b style={{ color: 'var(--gold)' }}>部門保底與平衡規則</b>
           ：小部門合併閾值隨規模自適應（下限 5 人，人多時按平均部門人數約 20% 提高），低於閾值的小部門會自動拼湊為 1 個「小部門聯合組」參與保底（避免小科室前幾輪幾乎必中、失去爭奪大獎的機會）。
           本輪名額 ≥ 合併後分組數時，每組先保底 1 人再全體隨機；

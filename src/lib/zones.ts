@@ -45,11 +45,15 @@ export function eligiblePeople(people: readonly Person[], prize: Pick<Prize, 'zo
 }
 
 /**
- * 所有分區，依名單中出現的順序；未分區排最後。
+ * 所有分區：事先設定的排最前面，其餘依名單中出現的順序；未分區排最後。
  * 獎項指定過、但目前名單裡沒有人的分區也要列出，否則設定看起來會憑空消失。
  */
-export function listZones(people: readonly Person[], prizes: readonly Pick<Prize, 'zones'>[]): string[] {
-  const zones = new Set<string>()
+export function listZones(
+  people: readonly Person[],
+  prizes: readonly Pick<Prize, 'zones'>[],
+  defined: readonly string[] = [],
+): string[] {
+  const zones = new Set<string>(defined.filter(Boolean))
   for (const p of people) {
     const own = zonesOf(p)
     if (own.length) own.forEach((z) => zones.add(z))
@@ -71,6 +75,15 @@ export function togglePrizeZone(prize: Pick<Prize, 'zones'>, zone: string, all: 
   return all.every((z) => next.includes(z)) ? undefined : next
 }
 
+/**
+ * 名單篩選選的分區還算不算數：分區被刪掉就當作沒選。
+ * 「未分區」永遠算數——最後一位未分區的人被分好之後清單應該是空的，
+ * 不能自己跳回「全部」，否則接下來的批次變更會套到整份名單。
+ */
+export function activeZoneFilter(filter: string | null, zones: readonly string[]): string | null {
+  return filter !== null && (filter === NO_ZONE || zones.includes(filter)) ? filter : null
+}
+
 export type ZoneEdit = 'add' | 'only' | 'remove'
 
 export function editZones(person: Pick<Person, 'zones'>, zone: string, mode: ZoneEdit): string[] {
@@ -82,11 +95,14 @@ export function editZones(person: Pick<Person, 'zones'>, zone: string, mode: Zon
 /** 姓名比對用：忽略全形半形、大小寫與空白 */
 export const nameKey = (text: string) => text.normalize('NFKC').replace(/\s+/g, '').toUpperCase()
 
-/** 姓名與部門都相同、工號卻不同的人：可能是同一人被加了兩次，也可能真的同名，要由人判斷 */
-export function suspectedDuplicates(people: readonly Person[]): Set<string> {
+/**
+ * 姓名與部門都相同、工號卻不同的人：可能是同一人被加了兩次，也可能真的同名，要由人判斷。
+ * 名單沒有部門欄時（byDept = false）只看姓名，和匯入、單筆新增的判斷一致。
+ */
+export function suspectedDuplicates(people: readonly Person[], byDept = true): Set<string> {
   const groups = new Map<string, string[]>()
   for (const p of people) {
-    const key = `${nameKey(p.name)}|${nameKey(p.dept)}`
+    const key = `${nameKey(p.name)}|${byDept ? nameKey(p.dept) : ''}`
     const ids = groups.get(key)
     if (ids) ids.push(p.id)
     else groups.set(key, [p.id])

@@ -78,6 +78,8 @@ export function defaultSettings() {
     selectedPrizeId: 'p4',
     batch: 30,
     flow: { steps: [], activeStepId: null, slideIndex: 0 },
+    // 這次名單有沒有工號、部門欄，以及事先設定的分區
+    roster: { hasId: true, hasDept: true, zones: [] },
   }
 }
 

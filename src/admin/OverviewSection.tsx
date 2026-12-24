@@ -159,7 +159,7 @@ export function OverviewSection({ go }: { go: (key: string) => void }) {
 /** 資料備份與重設 —— 年會前建議先匯出一份 */
 function SystemCard() {
   const exportData = useStore((s) => s.exportData)
-  const applyRemote = useStore((s) => s.applyRemote)
+  const importBackup = useStore((s) => s.importBackup)
   const resetAll = useStore((s) => s.resetAll)
   const resetLive = useLive((s) => s.resetLive)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -183,7 +183,7 @@ function SystemCard() {
     try {
       // 同樣不能直接用 file.text()：備份被記事本另存為 ANSI 時同樣會亂碼
       const { text } = await readTextFile(file)
-      applyRemote(JSON.parse(text))
+      importBackup(JSON.parse(text))
       resetLive()
       toast('備份已匯入')
     } catch (err) {

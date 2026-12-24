@@ -83,11 +83,12 @@ test('手機不能改名單、獎項、整份中獎記錄或其他設定', async
   const title = readFile('settings').copy.title
   const res = await phone('PATCH', '/api/state', {
     people: [], prizes: [{ id: 'x', name: '假獎', gift: '假', total: 99, maxDraw: 99 }], records: [],
-    settings: { copy: { title: '被改掉' }, draw: { maxWinsPerPerson: 99 }, audio: { bgmEnabled: true } },
+    settings: { copy: { title: '被改掉' }, draw: { maxWinsPerPerson: 99 }, audio: { bgmEnabled: true }, roster: { hasId: false, hasDept: false, zones: ['假分區'] } },
   })
   assert.equal(res.status, 200)
   assert.deepEqual(res.json.written, [])
-  assert.deepEqual([...res.json.ignored].sort(), ['people', 'prizes', 'records', 'settings.audio', 'settings.copy', 'settings.draw'])
+  assert.deepEqual([...res.json.ignored].sort(), ['people', 'prizes', 'records', 'settings.audio', 'settings.copy', 'settings.draw', 'settings.roster'])
+  assert.notDeepEqual(readFile('settings').roster?.zones, ['假分區'])
   assert.equal(readFile('people').length, 3)
   assert.equal(readFile('prizes').length, 4)
   assert.equal(readFile('records').length, 1, '中獎記錄不可被清空')

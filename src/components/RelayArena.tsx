@@ -20,6 +20,7 @@ const longClass = (text: string) => ([...text].length > 10 ? ' is-long' : '')
 
 function RollingCard({ session }: { session: RelaySession }) {
   const interval = useStore((s) => s.draw.rollInterval)
+  const showDept = useStore((s) => s.roster.hasDept)
   const [index, setIndex] = useState(0)
   const { roll } = session
   useEffect(() => {
@@ -39,21 +40,23 @@ function RollingCard({ session }: { session: RelaySession }) {
   ) : (
     <div className="relay-card is-rolling">
       <strong>{item.name}</strong>
-      <small>{item.dept || '—'}</small>
+      {showDept && <small>{item.dept || '—'}</small>}
     </div>
   )
 }
 
 function PersonLine({ name, dept, id }: { name: string; dept: string; id: string }) {
+  const roster = useStore((s) => s.roster)
   return (
     <>
       <strong>{name}</strong>
-      <small>{[dept, id].filter(Boolean).join(' · ')}</small>
+      <small>{[roster.hasDept && dept, roster.hasId && id].filter(Boolean).join(' · ')}</small>
     </>
   )
 }
 
 function Center({ session }: { session: RelaySession }) {
+  const showDept = useStore((s) => s.roster.hasDept)
   const last = session.history[session.history.length - 1]
   switch (session.step) {
     case 'person':
@@ -99,7 +102,7 @@ function Center({ session }: { session: RelaySession }) {
     case 'result':
       return last ? (
         <>
-          <p className="relay-lead">恭喜 <b>{last.person.name}</b>{last.person.dept && ` · ${last.person.dept}`}</p>
+          <p className="relay-lead">恭喜 <b>{last.person.name}</b>{showDept && last.person.dept && ` · ${last.person.dept}`}</p>
           <div className={`relay-card is-gift${longClass(last.gift)}`} key={session.done}>
             <strong>{last.gift}</strong>
             <small>{last.prizeName}</small>

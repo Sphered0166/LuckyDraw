@@ -102,6 +102,7 @@ export function winnerOf(record: Pick<WinRecord, 'person' | 'gift' | 'giftId'>):
   return record.giftId ? { ...record.person, gift: record.gift } : record.person
 }
 
-export function winnerText(w: Person & { gift?: string }): string {
-  return `${w.name}${w.dept ? ` · ${w.dept}` : ''}${w.gift ? ` → ${w.gift}` : ''}`
+/** showDept 傳 false：這次名單沒有部門欄，不顯示部門 */
+export function winnerText(w: Person & { gift?: string }, showDept = true): string {
+  return `${w.name}${showDept && w.dept ? ` · ${w.dept}` : ''}${w.gift ? ` → ${w.gift}` : ''}`
 }

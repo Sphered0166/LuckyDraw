@@ -11,8 +11,9 @@ export function ZonesSection() {
   const records = useStore((s) => s.records)
   const draw = useStore((s) => s.draw)
   const setPrizeZones = useStore((s) => s.setPrizeZones)
+  const definedZones = useStore((s) => s.roster.zones)
 
-  const zones = useMemo(() => listZones(people, prizes), [people, prizes])
+  const zones = useMemo(() => listZones(people, prizes, definedZones), [people, prizes, definedZones])
   const headcount = useMemo(() => {
     const map = new Map<string, number>()
     for (const p of people) {
@@ -43,7 +44,7 @@ export function ZonesSection() {
       <Section title="哪些分區可以抽哪些獎項" sub="勾選後立即生效">
         {!hasZones ? (
           <p className="empty">
-            名單還沒有分區。請先到 <Link to="/admin/people">名單管理</Link> 替人員指定分區，例如「資深」「新人」，再回來設定。
+            還沒有分區。請先到 <Link to="/admin/people">名單管理</Link> 的「名單設定」新增分區，例如「資深」「新人」，再回來設定。
           </p>
         ) : (
           <>

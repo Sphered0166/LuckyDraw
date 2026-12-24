@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { Phase, SfxKey, Winner } from './types'
-import { CLIENT_ID, useStore, drawPool, prizeLimit } from './useStore'
+import { CLIENT_ID, useStore, deptCoverageOn, drawPool, prizeLimit } from './useStore'
 import { playSfx } from '../lib/audio'
 import { toastError } from '../components/Toast'
 import { isHostClient } from '../lib/api'
@@ -385,7 +385,7 @@ export const useLive = create<LiveStore>((set, get) => {
     // 部門保底（<5人小部門合併為1組）+ 一至四等獎自適應反比提權 + 二至四等獎同獎項不重複部門（特等獎純隨機）
     const isBoostPrize = isBoostEligiblePrize(data.prizes, prize.id)
     const uniqueDept = isUniqueDeptPrize(data.prizes, prize.id)
-    const people = sampleWithDeptCoverage(pool, n, data.draw.deptCoverage !== false, {
+    const people = sampleWithDeptCoverage(pool, n, deptCoverageOn(data), {
       allPeople: eligiblePeople(data.people, prize),
       records: data.records,
       isBoostPrize,

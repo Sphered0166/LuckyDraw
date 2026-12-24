@@ -9,14 +9,16 @@ import type {
   Person,
   Prize,
   RelayConfig,
+  RosterSettings,
   FlowSlidePage,
   FlowStep,
   StageCopy,
   WinRecord,
 } from './types'
-import { activeFlowStep, isDrawStep, normalizePages, prizeStep, sourcePagesOf, unplacedPrizes } from '../lib/flow'
+import { activeFlowStep, isDrawStep, normalizePages, prizeStep, sourcePagesOf, stepOfPrize, unplacedPrizes } from '../lib/flow'
 import { resolvePrizeEffect } from '../lib/prizeEffect'
-import { eligiblePeople, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
+import { eligiblePeople, listZones, nameKey, normalizePrizeZones, normalizeZone, parseZones, zonesOf } from '../lib/zones'
+import { adoptZones, buildPerson, DEFAULT_ROSTER, mergeRoster, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
 import { demoPeople } from '../lib/csv'
 import { uid } from '../lib/random'
 import { checkGiftItems, giftTotal, normalizeGiftItems } from '../lib/gifts'
@@ -84,6 +86,7 @@ export function initialData(): LotteryData {
     selectedPrizeId: 'p4',
     batch: 30,
     flow: normalizeFlow(DEFAULT_FLOW, DEFAULT_PRIZES),
+    roster: { ...DEFAULT_ROSTER },
   }
 }
 
@@ -162,12 +165,23 @@ export function remainingOf(data: BatchScope, prizeId: string): number {
  * 這個數字天然跟著獎項走：切到三等獎就該是 30、切到特等獎就該是 1，
  * 否則每換一個獎項都要在大螢幕上連點幾十下「＋」。結果還會受
  * 「每輪人數上限」與抽獎池剩餘人數約束，最後由 clampBatch 收進 [1, batchMax]。
- * 目前環節有設定「每輪抽幾位」時，以設定為準。
+ * 流程裡替這個獎項設定了「每輪抽幾位」時，以設定為準——不論現在是否正停在那個環節：
+ * 剛啟動、或停在簡報環節時直接按開始，也要照設定的人數抽。
  */
 export function autoBatchFor(data: BatchScope, prizeId: string): number {
-  const step = data.flow && activeFlowStep(data.flow)
-  const perRound = step?.kind === 'lottery' && step.prizeId === prizeId ? step.batch : undefined
+  const perRound = perRoundOf(data.flow, prizeId)
   return clampBatch(Math.min(perRound ?? Infinity, remainingOf(data, prizeId), drawPool(data, prizeById(data, prizeId)).length), data.draw)
+}
+
+/** 流程替這個獎項設定的「每輪抽幾位」；沒排進流程、不是一般抽獎或設為一次抽完時沒有值 */
+function perRoundOf(flow: EventFlow | undefined, prizeId: string): number | undefined {
+  const step = flow ? stepOfPrize(flow, prizeId) : null
+  return step?.kind === 'lottery' ? step.batch : undefined
+}
+
+/** 部門保底是否生效：規則有開，而且這次名單有部門欄 */
+export function deptCoverageOn(data: Pick<LotteryData, 'draw' | 'roster'>): boolean {
+  return data.draw.deptCoverage !== false && data.roster.hasDept
 }
 
 export function winCountMap(records: readonly WinRecord[]): Map<string, number> {
@@ -310,6 +324,13 @@ type Actions = {
   /** 限定獎項可參加的分區；undefined 代表所有人 */
   setPrizeZones: (id: string, zones: string[] | undefined) => void
   removePerson: (id: string) => { ok: boolean; reason?: string }
+  /** 單筆新增人員；已在名單中或資料不完整時不加入，回傳原因 */
+  addPerson: (input: PersonInput) => PersonResult
+  /** 名單有沒有工號、部門欄 */
+  updateRoster: (patch: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>) => void
+  addZone: (name: string) => { ok: boolean; reason?: string }
+  /** 刪除分區並把人移出；還有獎項或接力環節限定這個分區時不刪 */
+  removeZone: (zone: string) => { ok: true; people: number } | { ok: false; reason: string }
   clearPending: () => number
   loadDemo: (replace: boolean) => void
   savePrizes: (prizes: Prize[]) => { ok: boolean; reason?: string }
@@ -334,6 +355,8 @@ type Actions = {
   resetAll: () => void
   /** 外部資料（後端 JSON / 備份檔案 / 另一個視窗）合併進 store */
   applyRemote: (patch: Partial<LotteryData>) => void
+  /** 匯入備份檔。舊版備份沒有名單設定，回到預設，不沿用目前活動的設定 */
+  importBackup: (data: Partial<LotteryData>) => void
   exportData: () => LotteryData
 }
 
@@ -348,8 +371,53 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     if (!people.length) return 0
     const taken = new Set(get().people.map((p) => p.id))
     const fresh = people.filter((p) => !taken.has(p.id))
-    if (fresh.length) set((s) => ({ people: [...s.people, ...fresh] }))
+    if (fresh.length) set((s) => ({ people: [...s.people, ...fresh], roster: adoptZones(s.roster, fresh) }))
     return fresh.length
+  },
+
+  addPerson: (input) => {
+    const s = get()
+    const result = buildPerson(input, s.people, s.roster)
+    if (!result.ok) return result
+    // 和匯入一樣不動「本輪人數」：主持人可能已經在大螢幕上手動調過
+    set({ people: [...s.people, result.person], roster: adoptZones(s.roster, [result.person]) })
+    return result
+  },
+
+  updateRoster: (patch) => set((s) => ({ roster: { ...s.roster, ...patch } })),
+
+  addZone: (name) => {
+    const s = get()
+    const zone = normalizeZone(name)
+    if (!zone) return { ok: false, reason: '請輸入分區名稱' }
+    // 這些符號在匯入檔與名單裡是「多個分區」的分隔，含在名稱裡會被拆成兩個分區
+    const parts = parseZones(zone)
+    if (parts.length !== 1 || parts[0] !== zone) return { ok: false, reason: '分區名稱不能含有「、，, ; | /」這些符號' }
+    if (listZones(s.people, s.prizes, s.roster.zones).some((z) => nameKey(z) === nameKey(zone))) {
+      return { ok: false, reason: `已經有「${zone}」這個分區` }
+    }
+    set({ roster: { ...s.roster, zones: [...s.roster.zones, zone] } })
+    return { ok: true }
+  },
+
+  removeZone: (zone) => {
+    const s = get()
+    const usage = zoneUsage(zone, s)
+    if (usage.prizes.length) {
+      return { ok: false, reason: `獎項「${usage.prizes.join('、')}」限定了「${zone}」，請先到「分區設定」取消勾選` }
+    }
+    if (usage.relays.length) {
+      return { ok: false, reason: `接力環節「${usage.relays.join('、')}」指定了「${zone}」，請先到「流程編排」改選其他分區` }
+    }
+    const people = s.people.map((p) => {
+      if (!zonesOf(p).includes(zone)) return p
+      const { zones: old = [], ...rest } = p
+      const zones = old.filter((z) => z !== zone)
+      return zones.length ? { ...rest, zones } : rest
+    })
+    const roster = { ...s.roster, zones: s.roster.zones.filter((z) => z !== zone) }
+    set({ people, roster, batch: autoBatchFor({ ...s, people }, s.selectedPrizeId) })
+    return { ok: true, people: usage.people }
   },
 
   setPeopleZones: (zones) => {
@@ -364,7 +432,14 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       const { zones: _old, ...rest } = p
       return next.length ? { ...rest, zones: next } : rest
     })
-    if (changed) set((s) => ({ people, batch: autoBatchFor({ ...s, people }, s.selectedPrizeId) }))
+    // 先把原本用到的分區記進清單：最後一個人移出後，分區仍留在清單裡可以再勾選
+    if (changed) {
+      set((s) => ({
+        people,
+        roster: adoptZones(adoptZones(s.roster, s.people), people),
+        batch: autoBatchFor({ ...s, people }, s.selectedPrizeId),
+      }))
+    }
     return changed
   },
 
@@ -476,7 +551,12 @@ export const useStore = create<LotteryStore>()((set, get) => ({
 
   setBatch: (n) => set((s) => ({ batch: clampBatch(n, s.draw) })),
   stepBatch: (delta) => set((s) => ({ batch: clampBatch(s.batch + delta, s.draw) })),
-  setFlow: (flow) => set((s) => ({ flow: normalizeFlow(flow, s.prizes) })),
+  // 改到選中獎項的「每輪抽幾位」時，本輪人數立刻跟著走；改別的地方則保留手動調過的人數
+  setFlow: (input) => set((s) => {
+    const flow = normalizeFlow(input, s.prizes)
+    if (perRoundOf(flow, s.selectedPrizeId) === perRoundOf(s.flow, s.selectedPrizeId)) return { flow }
+    return { flow, batch: autoBatchFor({ ...s, flow }, s.selectedPrizeId) }
+  }),
   activateFlowStep: (id, slideIndex = 0) => set((s) => {
     const flow = normalizeFlow({ ...s.flow, activeStepId: id, slideIndex }, s.prizes)
     const step = flow.steps.find((item) => item.id === flow.activeStepId)
@@ -522,10 +602,13 @@ export const useStore = create<LotteryStore>()((set, get) => ({
         draw,
         selectedPrizeId,
         flow,
+        roster: patch.roster ? mergeRoster(s.roster, patch.roster) : s.roster,
         /*
           選中獎項變了（例如管理端切了獎項），「本輪抽取」要跟著走，
           否則大螢幕還停在舊獎項的人數上。
           純資料同步（獎項沒變）時保持原值，別覆蓋使用者在大螢幕上手動調過的數字。
+          別台改了「每輪抽幾位」時，它算好的本輪人數會跟著流程一起存檔、一起同步過來，這裡不必重算；
+          自己重算反而會讓本機的數字和存檔不一致，下次同步又被蓋回去。
         */
         batch:
           selectedPrizeId !== s.selectedPrizeId
@@ -535,6 +618,11 @@ export const useStore = create<LotteryStore>()((set, get) => ({
               : clampBatch(s.batch, draw),
       }
     }),
+
+  importBackup: (data) => {
+    const backup: Partial<LotteryData> = data && typeof data === 'object' ? data : {}
+    get().applyRemote({ ...backup, roster: backup.roster ?? { ...DEFAULT_ROSTER } })
+  },
 
   exportData: () => {
     const s = get()
@@ -549,6 +637,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       selectedPrizeId: s.selectedPrizeId,
       batch: s.batch,
       flow: s.flow,
+      roster: s.roster,
     }
   },
 }))

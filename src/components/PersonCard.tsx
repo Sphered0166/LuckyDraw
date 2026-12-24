@@ -1,5 +1,6 @@
 import { memo } from 'react'
 import type { Winner } from '../store/types'
+import { useStore } from '../store/useStore'
 
 /** 按姓名長度選字號檔位，保證 2~6 字都能完整落在圓內 */
 function lenKey(name: string): string {
@@ -19,17 +20,20 @@ type Props = {
 /**
  * 大螢幕上的單人卡片
  * 結構：大圓（完整姓名） / 部門 / 工號 / 獎品（僅「多種獎品」的獎項）
+ * 名單沒有部門或工號欄時不顯示該項；部門那一行仍保留高度，版面計算不用跟著變。
  */
 export const PersonCard = memo(function PersonCard({ person, delay = 0, animate = true }: Props) {
+  const showDept = useStore((s) => s.roster.hasDept)
+  const showId = useStore((s) => s.roster.hasId)
   return (
     <div className="person" style={animate ? { animationDelay: `${delay}ms` } : undefined}>
       <div className="avatar" data-len={lenKey(person.name)} title={person.name}>
         {person.name}
       </div>
-      <strong className="person-dept" title={person.dept}>
-        {person.dept || '—'}
+      <strong className="person-dept" title={showDept ? person.dept : undefined}>
+        {showDept ? person.dept || '—' : '\u00A0'}
       </strong>
-      <small className="person-id">{person.id}</small>
+      {showId && <small className="person-id">{person.id}</small>}
       {person.gift && (
         <span className="person-gift" title={person.gift}>
           {person.gift}

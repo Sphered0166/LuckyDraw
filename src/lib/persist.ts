@@ -73,6 +73,7 @@ function snapshotRefs() {
     selectedPrizeId: s.selectedPrizeId,
     batch: s.batch,
     flow: s.flow,
+    roster: s.roster,
   }
 }
 
@@ -128,6 +129,10 @@ function buildPatch(cur: Refs): StatePatch | null {
   }
   if (cur.flow !== refs.flow) {
     settings.flow = cur.flow
+    settingsDirty = true
+  }
+  if (cur.roster !== refs.roster) {
+    settings.roster = cur.roster
     settingsDirty = true
   }
   if (settingsDirty) {

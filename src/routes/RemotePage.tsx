@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useStore, prizeLimit } from '../store/useStore'
+import { useStore, deptCoverageOn, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useRelaySession, useRelaySync } from '../store/relay'
 import { flushPersistenceNow, hydrate, reloadFromSource, useStorage } from '../lib/persist'
@@ -143,6 +143,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
   const pool = usePool(prize)
   const effective = useEffectiveBatch()
   const usedCounts = useUsedCounts()
+  const deptCoverage = useStore(deptCoverageOn)
   const isBoostPrize = useMemo(() => isBoostEligiblePrize(prizes, prize.id), [prizes, prize.id])
   const uniqueDept = useMemo(() => isUniqueDeptPrize(prizes, prize.id), [prizes, prize.id])
   const deptStrategy = useMemo(
@@ -152,11 +153,11 @@ function RemoteController({ deviceId }: { deviceId: string }) {
         allPeople: eligiblePeople(people, prize),
         records,
         effective,
-        enabled: draw.deptCoverage,
+        enabled: deptCoverage,
         isBoostPrize,
         uniqueDept,
       }),
-    [pool, people, prize, records, effective, draw.deptCoverage, isBoostPrize, uniqueDept],
+    [pool, people, prize, records, effective, deptCoverage, isBoostPrize, uniqueDept],
   )
 
   const phase = useLive((s) => s.snapshot.phase)
