@@ -99,8 +99,12 @@ const isSnapshot = (value: unknown): value is LiveSnapshot => {
   return (
     PHASES.includes(s.phase as string) &&
     Array.isArray(s.winners) &&
+    s.winners.every((winner) => !!winner && typeof winner === 'object') &&
     typeof s.prizeId === 'string' &&
     Number.isFinite(s.batch) &&
+    // 畫面會拿它比大小、顯示「第幾輪」：不是數字的值（例如特製的物件）會讓繪製出錯
+    Number.isSafeInteger(s.roundIndex) &&
+    (s.roundIndex as number) >= 0 &&
     Number.isSafeInteger(s.clock) &&
     (s.clock as number) >= 0 &&
     (s.clock as number) < MAX_CLOCK &&
@@ -294,7 +298,7 @@ export const useLive = create<LiveStore>((set, get) => {
    * 電腦上的視窗收到遙控裝置報來的狀態時，不照單全收（對方可能只是拿到配對碼的人）：
    *   - 待機：可以（等於按了重設）；
    *   - 滾動：只能用來開始新的一輪——不能改寫這台正在滾動的那一輪，也不能沿用已經開出的輪次代號；
-   *   - 揭曉：得主只認這台記錄裡那一輪真正的得主，記錄裡沒有就不採用。
+   *   - 揭曉：得主與第幾輪只認這台記錄裡那一輪的內容，記錄裡沒有就不採用。
    * 回傳可以採用的快照，或 null。
    */
   const vetRemoteSnapshot = (incoming: LiveSnapshot, mine: LiveSnapshot): LiveSnapshot | null => {
@@ -305,7 +309,9 @@ export const useLive = create<LiveStore>((set, get) => {
       return mine.phase === 'rolling' || !incoming.drawId || reused ? null : incoming
     }
     const winners = records.filter((r) => r.round === incoming.roundId).map(winnerOf)
-    return winners.length ? { ...incoming, winners } : null
+    if (!winners.length) return null
+    const roundIndex = [...new Set(records.map((r) => r.round))].indexOf(incoming.roundId) + 1
+    return { ...incoming, winners, roundIndex }
   }
 
   /** 這份遠端快照有沒有資格覆蓋本地狀態 */

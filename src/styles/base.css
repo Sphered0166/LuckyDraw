@@ -633,3 +633,54 @@ tbody tr:hover {
   background: #ffffff12;
   color: var(--text);
 }
+
+/* ------------------------------------------------------------------ */
+/* 錯誤攔截畫面（components/ErrorBoundary.tsx）                          */
+/* ------------------------------------------------------------------ */
+
+.error-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: center;
+}
+
+.error-screen-mark {
+  font-size: 40px;
+  color: var(--gold);
+}
+
+.error-screen h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--gold-soft);
+}
+
+.error-screen p {
+  margin: 0;
+  max-width: 520px;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.error-screen .btn {
+  padding: 12px 28px;
+  font-size: 16px;
+}
+
+.error-screen small {
+  max-width: 640px;
+  font-size: 12px;
+  color: var(--muted-dim);
+  overflow-wrap: anywhere;
+}

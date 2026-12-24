@@ -5,6 +5,7 @@ import { reloadToLatest, watchBuild } from './lib/buildCheck'
 import { ToastLayer } from './components/Toast'
 import { ConfirmLayer } from './components/ConfirmDialog'
 import { ClickConfetti } from './components/ClickConfetti'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import LandingPage from './routes/LandingPage'
 import StagePage from './routes/StagePage'
 import PresentationPage from './routes/PresentationPage'
@@ -33,15 +34,18 @@ export default function App() {
 
   return (
     <>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/stage" element={<StagePage />} />
-        <Route path="/presentation" element={<PresentationPage />} />
-        <Route path="/remote" element={<RemotePage />} />
-        <Route path="/admin" element={<Navigate to="/admin/overview" replace />} />
-        <Route path="/admin/:section" element={<AdminPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      {/* 只包住各頁面：頁面出錯時，資料存檔與通知仍照常運作 */}
+      <ErrorBoundary>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/stage" element={<StagePage />} />
+          <Route path="/presentation" element={<PresentationPage />} />
+          <Route path="/remote" element={<RemotePage />} />
+          <Route path="/admin" element={<Navigate to="/admin/overview" replace />} />
+          <Route path="/admin/:section" element={<AdminPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </ErrorBoundary>
 
       {outdated && !dismissed && (
         <div className="build-notice" role="status">

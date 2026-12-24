@@ -63,7 +63,7 @@ async function until(check, message, ms = 4000) {
  * 給 ip 時代表區域網路上的手機（要配對碼、只有遙控權限）；省略則是電腦本機的視窗。
  */
 async function device(role, ip) {
-  const d = { offline: false, readsFail: false, asleep: false, queue: [], source: null }
+  const d = { offline: false, readsFail: false, asleep: false, queue: [], source: null, heldRead: null, onSave: null, saveLag: 0, saveGate: null }
   const lan = ip ? { 'x-test-ip': ip } : {}
   class FakeEventSource {
     constructor(url) {
@@ -110,9 +110,39 @@ async function device(role, ip) {
     window, document, localStorage: storage, sessionStorage: storage, EventSource: FakeEventSource,
     crypto, console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams, CustomEvent, Event, performance,
     // readsFail：寫得出去、讀不回來（例如回應在半路斷掉）
-    fetch: (url, init) => (d.offline || (d.readsFail && !init?.method && url.startsWith('/api/state'))
-      ? Promise.reject(new TypeError('offline'))
-      : fetch(base + url, { ...init, headers: { ...init?.headers, ...lan } })),
+    fetch: async (url, init) => {
+      const state = url.startsWith('/api/state')
+      if (d.offline || (d.readsFail && !init?.method && state)) throw new TypeError('offline')
+      // saveLag：存檔在路上耽擱了一下才到伺服器
+      if (state && init?.method && d.saveLag) await wait(d.saveLag)
+      const sent = fetch(base + url, { ...init, headers: { ...init?.headers, ...lan } })
+      if (!state) return sent
+      if (init?.method) {
+        // saveGate：伺服器已經存好，但回應遲遲沒有送達
+        if (d.saveGate) {
+          const res = await sent
+          await d.saveGate
+          return res
+        }
+        // 存檔已送出：通知測試，並讓回應晚一點到
+        const hook = d.onSave
+        if (!hook) return sent
+        d.onSave = null
+        const res = await sent
+        hook()
+        await wait(150)
+        return res
+      }
+      const held = d.heldRead
+      if (!held) return sent
+      // 伺服器照當下的資料回答了，但回應卡在路上，等測試放行才送達
+      d.heldRead = null
+      const res = await sent
+      const body = await res.text()
+      held.answered = true
+      await held.gate
+      return new Response(body, { status: res.status })
+    },
   })
   vm.runInContext(`${bundle.outputFiles[0].text};globalThis.app = app`, context)
   const { app } = context
@@ -124,6 +154,13 @@ async function device(role, ip) {
     setHidden(hidden) {
       document.hidden = hidden
       document.dispatchEvent(new Event('visibilitychange'))
+    },
+    /** 下一次讀取全部資料時：伺服器立刻回答，回應等呼叫 release() 才送達 */
+    holdNextRead() {
+      const held = { answered: false }
+      held.gate = new Promise((resolve) => { held.release = resolve })
+      d.heldRead = held
+      return held
     },
     /** 斷線期間的通知不會重送：醒來時直接漏掉 */
     dropMissed() { d.queue.length = 0 },
@@ -214,6 +251,70 @@ test('剛開獎還沒存檔時，別台的更新不會把新得主洗掉', { tim
   await stage.app.reloadFromSource()
   await until(() => readFile('records').length === 5, '得主寫入')
   assert.equal(stage.data.records.length, 5)
+})
+
+test('開獎存檔的同時，較早讀取的舊資料才送達：剛抽出的得主不會從這台消失', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const read = stage.holdNextRead()
+  const reload = stage.app.reloadFromSource() // 伺服器回答時還沒有人中獎
+  await until(() => read.answered, '伺服器已回答讀取')
+  stage.onSave = read.release // 開獎的存檔一送出，舊資料就送達；存檔的回應比它晚到
+  await drawOnce(stage)
+  await reload
+  await until(() => readFile('records').length === 5, '第一輪寫入')
+  await wait(400)
+  assert.equal(stage.data.records.length, 5, '這台仍然記得剛抽出的得主')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 10, '第二輪寫入')
+  assert.ok(winnersUnique(), '同一個人不會中兩次')
+})
+
+test('讀取在等前一次存檔時又開了獎：等新的存檔也有結果才讀，得主不會消失', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  stage.onSave = () => {} // 第一次存檔的回應晚一點到
+  stage.data.setCopy({ title: '先存一次設定' })
+  const firstSave = stage.app.flushPersistenceNow()
+  await wait(20) // 第一次存檔已經送出、還沒有回應
+  const read = stage.holdNextRead()
+  const reload = stage.app.reloadFromSource() // 存檔還在路上，先等
+  stage.saveLag = 40 // 開獎的存檔比接下來的讀取晚到伺服器
+  await drawOnce(stage)
+  await firstSave
+  await until(() => readFile('records').length === 5, '得主寫入')
+  await wait(100)
+  read.release()
+  await reload
+  await wait(200)
+  assert.equal(stage.data.records.length, 5, '這台仍然記得剛抽出的得主')
+})
+
+test('存檔遲遲沒有回應時：讀取不會一直卡住，回應到了之後照常同步', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  let arrive
+  stage.saveGate = new Promise((resolve) => { arrive = resolve })
+  stage.data.setCopy({ title: '回應卡住的存檔' })
+  await until(() => readFile('settings').copy.title === '回應卡住的存檔', '伺服器已存好')
+  const started = Date.now()
+  await stage.app.reloadFromSource()
+  assert.ok(Date.now() - started < 8000, '讀取有等候上限')
+  stage.saveGate = null
+  arrive()
+  admin.data.setCopy({ title: '別台後來的修改' })
+  await until(() => stage.data.copy.title === '別台後來的修改', '之後照常同步', 8000)
+})
+
+test('兩次讀取的回應順序顛倒：較早讀到的舊資料不會蓋掉較新的', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  const read = stage.holdNextRead()
+  const stale = stage.app.reloadFromSource()
+  await until(() => read.answered, '伺服器已回答讀取')
+  admin.data.setCopy({ title: '後來才改的標題' })
+  await until(() => stage.data.copy.title === '後來才改的標題', '大螢幕拿到新的標題')
+  read.release()
+  await stale
+  assert.equal(stage.data.copy.title, '後來才改的標題')
 })
 
 test('清空記錄後，資料較舊的裝置不會把舊記錄帶回來', { timeout: 20000 }, async () => {
@@ -454,6 +555,59 @@ test('有人用配對碼偽造即時訊息：改不了進行中的這一輪，�
   assert.equal(readFile('records').length, 10)
   assert.equal(rounds(), 2)
   assert.equal(stage.live.snapshot.roundId, drawId)
+})
+
+test('有人用配對碼送出格式不對的輪次編號：大螢幕不採用，輪次以電腦上的記錄為準', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '第一輪寫入')
+  const { roundId } = stage.live.snapshot
+  const forge = (roundIndex) => fetch(`${base}/api/live`, {
+    method: 'POST', headers: { 'x-test-ip': '192.168.1.99', 'x-remote-token': getRemoteState().token },
+    body: JSON.stringify({
+      t: 'phase', from: 'intruder', intent: 'reset',
+      snapshot: { phase: 'done', ownerId: '', prizeId: 'p', batch: 5, winners: [], roundId, roundIndex, clock: Date.now() + 1e6, by: 'zz' },
+    }),
+  })
+  // 拿去比大小會出錯的值：大螢幕繪製時整頁會壞掉
+  for (const bad of [{ valueOf: 1, toString: 1 }, '1', null, 1.5, -1]) await forge(bad)
+  await wait(300)
+  assert.equal(stage.live.snapshot.roundIndex, 1)
+  assert.equal(stage.live.snapshot.by, stage.app.CLIENT_ID, '格式不對的訊息沒有被採用')
+  await forge(99)
+  await until(() => stage.live.snapshot.by === 'zz', '格式正確的訊息照常處理')
+  assert.equal(stage.live.snapshot.roundIndex, 1, '第幾輪看電腦上的記錄，不看對方報的數字')
+  assert.equal(stage.live.snapshot.winners.length, 5)
+})
+
+test('有人用配對碼送出超大的時鐘值：伺服器不轉發，之後各裝置照常同步', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  const phone = await device('remote', '192.168.1.81')
+  await knowsStage(admin)
+  const forge = (clock) => fetch(`${base}/api/live`, {
+    method: 'POST', headers: { 'x-test-ip': '192.168.1.99', 'x-remote-token': getRemoteState().token },
+    body: JSON.stringify({
+      t: 'phase', from: 'intruder', intent: 'reset',
+      snapshot: { phase: 'idle', ownerId: '', prizeId: 'p', batch: 5, winners: [], roundId: '', roundIndex: 0, clock, by: 'zz' },
+    }),
+  })
+  // 只差 1 就到上限：照收的話，之後每台發出的狀態都會超過上限而被其他裝置丟掉
+  for (const clock of [99999999999999, Number.MAX_SAFE_INTEGER, 'soon', null]) {
+    assert.equal((await forge(clock)).status, 400)
+  }
+  await wait(300)
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '第一輪寫入')
+  const shown = (d) => d.live.snapshot.winners.map((w) => w.id).join()
+  await until(() => admin.live.snapshot.phase === 'done' && shown(admin) === shown(stage), '控制台看到這一輪的得主')
+  await until(() => phone.live.snapshot.phase === 'done', '手機看到這一輪的得主')
+  phone.live.startDraw()
+  await until(() => stage.live.snapshot.phase === 'rolling', '手機還能開始下一輪')
+  phone.live.stopDraw()
+  await until(() => readFile('records').length === 10, '第二輪寫入')
+  // 手機自己的時間比電腦快一些是正常的，不能被擋
+  assert.equal((await forge(Date.now() + 3 * 24 * 3600 * 1000)).status, 200)
 })
 
 test('電腦上同時開著大螢幕和控制台：手機開的一輪只由大螢幕抽一次', { timeout: 20000 }, async () => {

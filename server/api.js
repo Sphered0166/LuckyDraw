@@ -44,6 +44,19 @@ const JSON_LIMIT = 32 * 1024 * 1024
 const REMOTE_JSON_LIMIT = 8 * 1024 * 1024
 const ASSET_LIMIT = 200 * 1024 * 1024
 const LIVE_MSG_LIMIT = 512 * 1024
+/**
+ * 遙控裝置報來的狀態，時鐘最多可以比這台電腦的時間快多少。
+ * 各裝置收到狀態都會把自己的時鐘往上對齊；照收一個接近上限的值，之後每台發出的狀態都會超過上限、
+ * 被其他裝置當成壞訊息丟掉，全場的即時同步就此失效（見 src/store/live.ts 的 MAX_CLOCK）。
+ * 留十年是為了容許電腦的日期不準（例如主機板電池沒電），手機的時間則是對的。
+ */
+const REMOTE_CLOCK_AHEAD_MS = 10 * 365 * 24 * 3600 * 1000
+
+/** 遙控裝置送來的狀態是否可以轉發；只檢查時鐘，其餘內容由各裝置自行檢查 */
+function isRelayableRemotePhase(msg) {
+  const clock = msg.snapshot?.clock
+  return Number.isSafeInteger(clock) && clock >= 0 && clock <= Date.now() + REMOTE_CLOCK_AHEAD_MS
+}
 /** 裝置清單只給電腦本機看，手機拿不到其他手機的資訊 */
 function remoteInfoFor(req, auth) {
   const info = buildRemoteInfo(req)
@@ -173,6 +186,10 @@ export async function handleApi(req, res) {
       const msg = JSON.parse(raw.toString('utf8') || '{}')
       if (!msg || typeof msg !== 'object' || !LIVE_TYPES.has(msg.t) || typeof msg.from !== 'string' || !msg.from) {
         sendJson(res, 400, { error: '無效的即時控制訊息' })
+        return true
+      }
+      if (!auth.local && msg.t === 'phase' && !isRelayableRemotePhase(msg)) {
+        sendJson(res, 400, { error: '即時控制訊息的時間不正確，請確認這台裝置的日期與時間' })
         return true
       }
       // _host：這則訊息是不是這台電腦上的視窗發的。只有它們能開獎，所以由伺服器標記，不採用對方自己填的

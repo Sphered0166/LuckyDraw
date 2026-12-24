@@ -17,6 +17,7 @@ import type { StatePatch } from './api'
  *   - 跨機器 → 輪詢 /api/state 的 rev，變化了才拉全量
  *   - 中獎記錄只送新增的部分，由伺服器合併（見 server/store.js 的 appendRecords）
  *   - 本地有還沒存進去的變更時，先存再拉；存不進去就保留本地並持續重試，不讓外部資料蓋掉
+ *   - 讀取途中存過檔、或有更晚發出的讀取先回來，這份回應就不採用（見 pullRemote）
  */
 
 export type StorageMode = 'json' | 'local'
@@ -47,6 +48,13 @@ let refs = snapshotRefs()
 let applyingRemote = false
 let lastRev = 0
 let chain: Promise<void> = Promise.resolve()
+/** 已送出、還沒收到回應的存檔數 */
+let saving = 0
+/** 每送出一次存檔就加一，用來判斷某次讀取的途中有沒有存過檔 */
+let saveCount = 0
+/** 讀取的發出順序，以及目前採用的是第幾次讀到的資料 */
+let pullCount = 0
+let appliedPull = 0
 
 const REMOTE_SCOPE_HINT = '這台裝置只有遙控權限，名單、獎項與設定請在執行本程式的電腦上修改'
 
@@ -229,6 +237,28 @@ export async function hydrate(): Promise<StorageMode> {
 /** 有還沒寫進後端的本地變更 */
 const hasPending = () => activeFlush !== null && buildPatch(snapshotRefs()) !== null
 
+/** 等存檔的回應最多等多久；逾時就放棄這次讀取，由下一次輪詢再試 */
+const SAVE_WAIT_MS = 4000
+
+/**
+ * 等到沒有存檔在路上。回傳 false 代表等到逾時（例如手機訊號不穩，回應遲遲不來）。
+ * 要用迴圈：等候期間排進來的下一次存檔，會比這裡先接著執行。
+ */
+async function savesSettled(): Promise<boolean> {
+  const deadline = Date.now() + SAVE_WAIT_MS
+  while (saving) {
+    const left = deadline - Date.now()
+    if (left <= 0) return false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, left)
+    })
+    await Promise.race([chain.catch(() => {}), timeout])
+    clearTimeout(timer)
+  }
+  return true
+}
+
 /** 從後端拉資料；since 有值時，版本沒變就不動作 */
 async function pullRemote(since?: number): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -236,9 +266,21 @@ async function pullRemote(since?: number): Promise<void> {
       await flushPersistenceNow()
       if (hasPending()) return // 存不進去：保留本地內容，等重試
     }
+    // 存檔還在路上：等它有結果再讀，否則讀到的可能是存檔前的內容
+    if (!(await savesSettled())) return
+    const order = ++pullCount
+    const savesBefore = saveCount
     const remote = await api.fetchState(since)
     if (!remote || remote.unchanged) return
-    if (hasPending()) continue // 等待回應時本地又有變更，重來一次
+    /*
+      等待回應時本地又有變更，或途中存過檔：重來一次。
+      存檔一送出，基線就推到最新，hasPending() 看不出來；但這份回應可能是伺服器在存檔前讀的，
+      照收會把剛寫入的內容（例如剛抽出的得主）從這台洗掉，而版本號對得上，之後也不會補回。
+    */
+    if (hasPending() || saving || savesBefore !== saveCount) continue
+    // 更晚發出的讀取已經先回來並採用了，這份比較舊
+    if (order < appliedPull) return
+    appliedPull = order
     lastRev = remote.rev ?? lastRev
     applyRemote({
       people: remote.people,
@@ -316,7 +358,11 @@ export function startPersistence(): () => void {
     const expectedRev = lastRev + 1
     if (useStorage.getState().mode === 'json') {
       useStorage.getState().patch({ saving: true })
-      const res = await api.patchState(patch)
+      saveCount += 1
+      saving += 1
+      const res = await api.patchState(patch).finally(() => {
+        saving -= 1
+      })
       if (res) {
         savedRev = res.rev
         const conflicts = res.conflictRounds ?? []
