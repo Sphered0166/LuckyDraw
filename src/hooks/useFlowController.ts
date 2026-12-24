@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useStorage } from '../lib/persist'
-import { controlPresentation } from '../lib/api'
+import { controlPresentation, readPresentationStatus } from '../lib/api'
 import { recoverDisplay, runCue, syncFlow } from '../lib/flowCue'
 import {
   activeFlowStep,
@@ -14,8 +14,12 @@ import {
   selectionIndexOfDeckPage,
   startIndexOf,
 } from '../lib/flow'
+import { sameClick, startPolling, type ClickProgress } from '../lib/polling'
 import { toastError } from '../components/Toast'
 import type { FlowDeck } from '../store/types'
+
+/** 原生放映期間多久查一次 PowerPoint 的狀態（跟上用簡報筆直接翻頁的情況） */
+const STATUS_POLL_MS = 1800
 
 /**
  * 現場流程播放控制 Hook：供電腦端「流程編排」與手機「遙控器」共用同一套
@@ -29,7 +33,7 @@ export function useFlowController() {
 
   const [cueBusy, setCueBusy] = useState(false)
   const [nativeRunning, setNativeRunning] = useState(false)
-  const [nativeClick, setNativeClick] = useState<{ index: number; count: number } | null>(null)
+  const [nativeClick, setNativeClick] = useState<ClickProgress>(null)
   const commandBusy = useRef(false)
 
   const active = activeFlowStep(flow)
@@ -75,7 +79,7 @@ export function useFlowController() {
       commandBusy.current = true
       setCueBusy(true)
       try {
-        const before = await controlPresentation('status', deck)
+        const before = await readPresentationStatus(deck)
         if (!before.running) {
           setNativeRunning(false)
           setNativeClick(null)
@@ -180,7 +184,9 @@ export function useFlowController() {
         const status = await controlPresentation('status', deck)
         if (cancelled) return
         setNativeRunning(status.running)
-        setNativeClick(status.running ? { index: status.clickIndex ?? 0, count: status.clickCount ?? 0 } : null)
+        // 進度沒變就沿用原本的物件：否則每查一次整個流程清單都要重畫
+        const click: ClickProgress = status.running ? { index: status.clickIndex ?? 0, count: status.clickCount ?? 0 } : null
+        setNativeClick((previous) => (sameClick(previous, click) ? previous : click))
         const current = useStore.getState().flow
         if (status.running && status.slide > 0 && current.activeStepId === stepId) {
           const step = activeFlowStep(current)
@@ -200,11 +206,11 @@ export function useFlowController() {
         }
       }
     }
-    void check()
-    const timer = setInterval(() => void check(), 1800)
+    // 每查一次伺服器就要問一次 PowerPoint：上一次有結果才查下一次，慢的時候不會越疊越多
+    const stopPolling = startPolling(check, STATUS_POLL_MS)
     return () => {
       cancelled = true
-      clearInterval(timer)
+      stopPolling()
     }
   }, [active?.id, active?.nativePlayback, nativeDeck, storageMode, activateFlowStep])
 

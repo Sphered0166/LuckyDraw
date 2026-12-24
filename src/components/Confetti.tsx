@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { shouldPlayConfetti } from '../lib/confettiPlay'
 
 export type ConfettiTier = 'normal' | 'first' | 'grand'
 
@@ -204,6 +205,14 @@ export function Confetti({
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rafRef = useRef<number | null>(null)
+  /** 上一次放的是第幾次揭曉：同一次不放第二遍 */
+  const playedKeyRef = useRef(0)
+  /*
+    背景影片是否在播只影響這一發彩帶的密度與時間，放的當下讀一次即可。
+    不能列進下面 effect 的相依：開始滾動、回到待機時它都會變，上一輪的彩帶就跟著重播。
+  */
+  const videoActiveRef = useRef(videoActive)
+  videoActiveRef.current = videoActive
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -215,10 +224,15 @@ export function Confetti({
       canvas.height = 1
     }
 
-    if (!enabled || !fireKey || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    const reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const play = shouldPlayConfetti({ fireKey, playedKey: playedKeyRef.current, enabled, reducedMotion })
+    // 沒放也算看過：彩帶關著時的那次揭曉，不會等到之後開啟彩帶才補放
+    playedKeyRef.current = fireKey
+    if (!play) {
       hideCanvas()
       return
     }
+    const videoActive = videoActiveRef.current
 
     const ctx = canvas.getContext('2d', { alpha: true })
     if (!ctx) return
@@ -460,7 +474,7 @@ export function Confetti({
       rafRef.current = null
       hideCanvas()
     }
-  }, [fireKey, enabled, tier, videoActive])
+  }, [fireKey, enabled, tier])
 
   return <canvas ref={canvasRef} className="confetti-canvas" style={{ display: 'none' }} aria-hidden="true" />
 }

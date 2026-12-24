@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { readAll, writeSections, saveAsset, deleteAssetFile, assetPath } from './store.js'
 import { createPresentationQueue } from './presentation-queue.js'
+import { createStatusSharing } from './presentation-status.js'
 import { readBody, sendJson } from './http.js'
 import { broadcastEvent } from './sse.js'
 import { findFlowStep } from './flow-steps.js'
@@ -22,13 +23,16 @@ let focusStage = null
 const runningPresentations = new Set()
 const managedPresentations = new Set()
 const enqueuePresentation = createPresentationQueue()
+const statusSharing = createStatusSharing()
 
 export function setPresentationFocusHandler(handler) {
   focusStage = handler
 }
 
-function runPresentationCommand(...args) {
-  return enqueuePresentation(() => executePresentationCommand(...args))
+/** 查詢狀態時共用結果（見 presentation-status.js）；其餘指令照順序排隊執行 */
+function runPresentationCommand(action, source, page, rangeStart, rangeEnd, { fresh = false } = {}) {
+  const run = () => enqueuePresentation(() => executePresentationCommand(action, source, page, rangeStart, rangeEnd))
+  return action === 'status' ? statusSharing.status(source, run, { fresh }) : statusSharing.command(source, run)
 }
 
 export async function stopPresentations() {
@@ -85,6 +89,7 @@ export async function handleDisplayTarget(req, res) {
     if (target === 'stage') {
       // 抽獎控制台也能直接開始抽獎，視窗切換不依賴操作員先去 PPT 播放控制頁。
       for (const source of [...runningPresentations]) {
+        statusSharing.invalidate(source)
         await executePresentationCommand('pause', source, 1)
         runningPresentations.delete(source)
       }
@@ -130,7 +135,7 @@ export async function handlePresentationControl(req, res) {
   }
   try {
     if (action === 'start') managedPresentations.add(source)
-    const status = await runPresentationCommand(action, source, page, rangeStart, rangeEnd)
+    const status = await runPresentationCommand(action, source, page, rangeStart, rangeEnd, { fresh: input.fresh === true })
     if (action === 'stop') managedPresentations.delete(source)
     sendJson(res, 200, status)
     if (status.running) {

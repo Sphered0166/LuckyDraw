@@ -222,15 +222,28 @@ export async function setDisplayTarget(target: 'stage' | 'slides'): Promise<void
   if (!res.ok) throw new Error('投影視窗切換失敗，請檢查本地服務')
 }
 
-export async function controlPresentation(action: PresentationAction, assetId: string, page?: number, range?: { start: number; end: number }): Promise<PresentationStatus> {
+async function postPresentation(body: Record<string, unknown>): Promise<PresentationStatus> {
   const res = await fetch('/api/presentation-control', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ action, assetId, page, rangeStart: range?.start, rangeEnd: range?.end }),
+    body: JSON.stringify(body),
   })
   const result = await res.json() as PresentationStatus & { error?: string }
   if (!res.ok) throw new Error(result.error || 'PowerPoint 放映操作失敗')
   return result
+}
+
+export function controlPresentation(action: PresentationAction, assetId: string, page?: number, range?: { start: number; end: number }): Promise<PresentationStatus> {
+  return postPresentation({ action, assetId, page, rangeStart: range?.start, rangeEnd: range?.end })
+}
+
+/**
+ * 翻頁前讀取目前放映到第幾頁，用來決定要「下一步」還是直接跳頁。
+ * 一定重新問 PowerPoint：定期查詢的結果伺服器會沿用一小段時間，
+ * 主持人剛用簡報筆翻過頁時那份是舊的，照它算會跳過一頁。
+ */
+export function readPresentationStatus(assetId: string): Promise<PresentationStatus> {
+  return postPresentation({ action: 'status', assetId, fresh: true })
 }
 
 export async function deleteAssetFile(id: string): Promise<void> {
