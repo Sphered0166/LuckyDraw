@@ -162,7 +162,7 @@ const relayRequest = (body: object) =>
     body: JSON.stringify(body),
   })
 
-export async function postRelay(body: RelayInput & { action: string; expect: number }): Promise<RelayResult> {
+export async function postRelay(body: RelayInput & { action: string; expect?: number }): Promise<RelayResult> {
   try {
     const res = await relayRequest(body)
     const data = await res.json()

@@ -746,6 +746,23 @@ test('收到格式不對的即時訊息：畫面維持原狀', { timeout: 20000 
   await until(() => readFile('records').length === 5, '照常開獎')
 })
 
+test('分區改名會存檔並同步到其他裝置', { timeout: 20000 }, async () => {
+  const admin = await device('admin')
+  const stage = await device('stage')
+  assert.equal(admin.data.addZone('資深').ok, true)
+  assert.equal(admin.data.addPerson({ name: '臨時加入', zones: ['資深'] }).ok, true)
+  admin.data.setPrizeZones('p', ['資深', ''])
+  const renamed = admin.data.renameZone('資深', '老鳥')
+  assert.deepEqual([renamed.ok, renamed.people], [true, 1])
+  await until(() => readFile('people').some((p) => p.zones?.includes('老鳥')), '改名後的名單寫入')
+  await until(() => readFile('settings').roster.zones.includes('老鳥'), '分區清單寫入')
+  assert.deepEqual(readFile('settings').roster.zones, ['老鳥'])
+  assert.deepEqual(readFile('prizes').find((p) => p.id === 'p').zones, ['老鳥', ''])
+  assert.ok(!JSON.stringify(readFile('people')).includes('資深'))
+  await until(() => stage.data.people.some((p) => p.zones?.includes('老鳥')) && stage.data.roster.zones.includes('老鳥'), '大螢幕同步')
+  assert.deepEqual([...stage.data.prizes.find((p) => p.id === 'p').zones], ['老鳥', ''])
+})
+
 test('名單設定、分區與單筆新增的人會存檔，並同步到其他裝置', { timeout: 20000 }, async () => {
   const admin = await device('admin')
   const stage = await device('stage')

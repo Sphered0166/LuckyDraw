@@ -5,7 +5,7 @@ import test, { beforeEach } from 'node:test'
 import { build } from 'esbuild'
 import { parsePeople, peopleToCsv, recordsToCsv } from '../src/lib/csv.ts'
 import { activeZoneFilter, listZones, suspectedDuplicates } from '../src/lib/zones.ts'
-import { buildPerson, normalizeRoster, rosterColumns, zoneUsage } from '../src/lib/roster.ts'
+import { buildPerson, normalizeRoster, openRelayUsing, planZoneRename, renamedZones, rosterColumns, zoneUsage } from '../src/lib/roster.ts'
 import { computeStageWallLayout } from '../src/lib/stageLayout.ts'
 
 const out = await build({
@@ -200,6 +200,106 @@ test('store：刪除分區會把人移出該分區；還有獎項或接力限定
   assert.equal(blocked.ok, false)
   assert.match(blocked.reason, /獎b/)
   assert.deepEqual(s().people.find((p) => p.id === '002').zones, ['資深'], '被擋下時名單不變')
+})
+
+test('接力場次：抽到一半（含暫停中）的場次用到某分區時找得出來，抽完的不算', () => {
+  const sessions = [
+    { title: '第一場', step: 'finished', zone: '資深' },
+    { title: '第二場', step: 'gift', zone: '新人' },
+    { title: '第三場', step: 'order', zone: null },
+  ]
+  assert.equal(openRelayUsing('新人', sessions), '第二場')
+  assert.equal(openRelayUsing('資深', sessions), null, '抽完的場次不擋')
+  assert.equal(openRelayUsing('主管', sessions), null)
+  assert.equal(openRelayUsing('新人', [{ title: '舊版', step: 'gift' }]), null, '舊資料沒有分區欄位時不誤判')
+})
+
+const relayFlow = () => {
+  const flow = JSON.parse(JSON.stringify(s().flow))
+  flow.steps = [
+    { id: 'r1', kind: 'relay', title: '接力一', relay: { order: 'relay', zone: '資深', prizeIds: ['a'] } },
+    { id: 'r2', kind: 'relay', title: '接力二', relay: { order: 'relay', zone: null, prizeIds: ['a'] } },
+  ]
+  return flow
+}
+
+test('store：分區改名會一起改名單、獎項、分區清單與接力環節，其他分區與順序不變', () => {
+  s().addZone('新人')
+  s().setPeopleZones(new Map([['001', ['資深', '新人']]]))
+  s().applyRemote({ flow: relayFlow() })
+  assert.deepEqual(s().roster.zones, ['新人', '資深'])
+
+  assert.deepEqual(s().renameZone('資深', ' 老鳥 '), { ok: true, people: 2 })
+  assert.deepEqual(s().people.map((p) => p.zones), [['老鳥', '新人'], ['老鳥']])
+  assert.deepEqual(s().prizes.map((p) => p.zones), [undefined, ['老鳥']])
+  assert.deepEqual(s().roster.zones, ['新人', '老鳥'])
+  assert.deepEqual(s().flow.steps.map((step) => step.relay?.zone), ['老鳥', null])
+})
+
+test('分區改名前的檢查：回傳整理過的新名稱，或不能改的原因', () => {
+  const data = { people: [amy, bob], prizes: [prize('a', ['新人'])], roster: ALL }
+  assert.deepEqual(planZoneRename(data, '資深', ' 老鳥 '), { ok: true, zone: '老鳥' })
+  assert.deepEqual(planZoneRename(data, '資深', '資深'), { ok: true, zone: '資深' })
+  assert.match(planZoneRename(data, '資深', '新人').reason, /已經有/)
+  assert.match(planZoneRename(data, '主管', '老鳥').reason, /找不到/)
+})
+
+test('畫面上記住的分區（篩選、已點選的分區）在改名後跟著換', () => {
+  assert.deepEqual(renamedZones(['新人', '資深'], '資深', '老鳥'), ['新人', '老鳥'])
+  assert.deepEqual(renamedZones(['新人'], '資深', '老鳥'), ['新人'])
+})
+
+test('store：刪除不存在的分區會回報找不到，不會顯示成已刪除', () => {
+  const res = s().removeZone('早就改名了')
+  assert.equal(res.ok, false)
+  assert.match(res.reason, /找不到/)
+})
+
+test('store：只有獎項用到、還沒記進分區清單的分區也能改名', () => {
+  s().setPeopleZones(new Map([['002', []]]))
+
+  s().applyRemote({ roster: ALL })
+  assert.deepEqual(s().renameZone('資深', '老鳥'), { ok: true, people: 0 })
+  assert.deepEqual(s().prizes[1].zones, ['老鳥'])
+  assert.deepEqual(s().roster.zones, ['老鳥'])
+})
+
+test('store：分區改名不接受空白、分隔符號、別的分區已經在用的名稱，也不能改不存在的分區', () => {
+  s().addZone('新人')
+  const before = { people: s().people, prizes: s().prizes, roster: s().roster, flow: s().flow }
+  const cases = [
+    ['資深', '  ', /請輸入/],
+    ['資深', '甲、乙', /符號/],
+    ['資深', '新人', /已經有/],
+    ['資深', '新 人', /已經有/],
+    ['不存在', '主管', /找不到/],
+    ['', '主管', /找不到/],
+  ]
+  for (const [from, to, reason] of cases) {
+    const res = s().renameZone(from, to)
+    assert.equal(res.ok, false, `${from} → ${to}`)
+    assert.match(res.reason, reason)
+  }
+  assert.deepEqual({ people: s().people, prizes: s().prizes, roster: s().roster, flow: s().flow }, before)
+  assert.equal(s().people, before.people, '被擋下時不換物件，不會觸發存檔')
+})
+
+test('store：分區改名可以只改大小寫或全半形；名稱沒變時什麼都不動', () => {
+  s().addPeople([{ id: '003', name: '林小華', dept: '', zones: ['vip'] }])
+  assert.deepEqual(s().renameZone('vip', 'VIP'), { ok: true, people: 1 })
+  assert.deepEqual(s().people.find((p) => p.id === '003').zones, ['VIP'])
+  assert.deepEqual(s().roster.zones, ['VIP'])
+  const people = s().people
+  assert.deepEqual(s().renameZone('VIP', 'VIP'), { ok: true, people: 0 })
+  assert.equal(s().people, people)
+})
+
+test('store：分區改名不會改掉手動調過的本輪人數，也不影響誰能抽', () => {
+  s().setSelectedPrize('b')
+  s().setBatch(1)
+  s().renameZone('資深', '老鳥')
+  assert.equal(s().batch, 1)
+  assert.equal(s().selectedPrizeId, 'b')
 })
 
 test('store：名單用到的分區會記進分區清單，最後一個人移出後分區仍在', () => {

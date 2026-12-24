@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useStore } from '../store/useStore'
 import { listZones } from '../lib/zones'
+import { renamedZones } from '../lib/roster'
+import { useZoneRenamed } from './zoneRenamed'
 import { MAX_DEPT_LENGTH, MAX_ID_LENGTH, MAX_NAME_LENGTH } from '../lib/roster'
 import { toast, toastError } from '../components/Toast'
 import { Section } from './ui'
@@ -16,6 +18,7 @@ export function PersonAddCard() {
   const [dept, setDept] = useState('')
   const [id, setId] = useState('')
   const [picked, setPicked] = useState<readonly string[]>([])
+  useZoneRenamed((from, to) => setPicked((current) => renamedZones(current, from, to)))
   const nameRef = useRef<HTMLInputElement>(null)
 
   const zones = useMemo(() => listZones(people, prizes, roster.zones).filter(Boolean), [people, prizes, roster.zones])

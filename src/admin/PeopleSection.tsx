@@ -6,6 +6,7 @@ import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Section } from './ui'
 import { RosterSetupCard } from './RosterSetupCard'
+import { useZoneRenamed } from './zoneRenamed'
 import { PeopleImportCard } from './PeopleImportCard'
 import { PersonAddCard } from './PersonAddCard'
 
@@ -32,6 +33,12 @@ export function PeopleSection() {
   const [askZone, setAskZone] = useState(false)
   const [zoneEdit, setZoneEdit] = useState<ZoneEdit>('add')
   const [onlySuspects, setOnlySuspects] = useState(false)
+
+  // 分區改名後篩選與批次變更選的分區跟著換，不會悄悄變回「全部」而套用到整份名單
+  useZoneRenamed((from, to) => {
+    setZoneFilter((current) => (current === from ? to : current))
+    setZoneInput((current) => (current === from ? to : current))
+  })
 
   const winners = useMemo(() => winnerIds(records), [records])
 

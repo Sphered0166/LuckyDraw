@@ -302,6 +302,49 @@
   color: var(--danger-text);
 }
 
+.zone-chips .chip.is-static button.edit {
+  font-size: 12px;
+}
+
+.zone-chips .chip.is-static button.edit:hover {
+  color: #fbe8c4;
+}
+
+/* 分區改名：原地換成輸入框 */
+.zone-chips .chip.is-editing {
+  gap: 4px;
+  padding: 3px 6px 3px 4px;
+  border-color: #e4bf79b0;
+}
+
+.zone-chips .chip.is-editing input {
+  width: 9.5em;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.zone-chips .chip.is-editing button {
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.zone-chips .chip.is-editing button[type='submit'] {
+  color: #fbe8c4;
+}
+
+.zone-chips .chip.is-editing button:hover:not(:disabled) {
+  color: #fbe8c4;
+}
+
+.zone-chips .chip.is-editing button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .th-note {
   margin-left: 6px;
   color: var(--muted-dim);

@@ -127,6 +127,35 @@ test('跳過：不留中獎記錄、本場不再抽到；放回後排到最後',
   assert.equal(winners().at(-1), gone)
 })
 
+test('分區改名：還沒抽完的場次用到時擋下；抽完的場次跟著換名，之後放回缺席的人仍抽得到', () => {
+  setup({ people: crew(3, () => ({ zones: ['資深'] })), prizes: [one('A', 3)] })
+  const steps = [{ id: 'z1', kind: 'relay', title: '資深場', relay: { order: 'list', zone: '資深', prizeIds: ['A'] } }]
+  writeSections({ settings: { flow: { steps, activeStepId: 'z1', slideIndex: 0 } } })
+  const rename = (from, to) => relayAction({ action: 'rename-zone', from, to })
+
+  act('enter', { stepId: 'z1' })
+  assert.equal(press().current.id, 'E0')
+  act('skip') // E0 沒到
+  assert.throws(() => rename('資深', '老鳥'), /「資深場」還沒抽完/, '進行中')
+  act('pause')
+  assert.throws(() => rename('資深', '老鳥'), /還沒抽完/, '暫停中')
+  assert.deepEqual(relayView().sessions.map((s) => s.zone), ['資深'])
+
+  act('enter', { stepId: 'z1' })
+  playAll()
+  assert.throws(() => rename('資深', '  '), /分區名稱/)
+  assert.throws(() => rename('', '老鳥'), /分區名稱/)
+  const version = relayView().version
+  assert.equal(rename('別的', '老鳥').version, version, '沒有場次用到時不必存檔')
+  assert.deepEqual(rename('資深', ' 老鳥 ').sessions.map((s) => [s.step, s.zone]), [['finished', '老鳥']])
+
+  // 名單跟著改名之後，沒到的人回來了仍然抽得到
+  writeSections({ people: readAll().people.map((p) => ({ ...p, zones: ['老鳥'] })) })
+  act('recall', { personId: 'E0' })
+  playAll()
+  assert.equal(winners().at(-1), 'E0')
+})
+
 test('排好順序後有人已在別處中獎或被移出名單：輪到時略過', () => {
   setup({ people: crew(4), prizes: [one('A', 4), one('B', 1)] })
   act('start', { order: 'list', zone: null, prizeIds: ['A'] })
@@ -234,6 +263,7 @@ test('流程裡的多場接力：中途離開保留進度，回來接著抽；�
   let v = act('enter', { stepId: 's2' })
   assert.deepEqual([v.session.title, v.session.done], ['第二場', 0])
   assert.deepEqual(v.sessions.map((s) => [s.stepId, s.step, s.done]), [['s1', 'gift', 1], ['s2', 'order', 0]])
+  assert.deepEqual(v.sessions.map((s) => s.zone), ['甲', '乙'], '每一場都帶著分區：暫停中的場次用到的分區不能被改名或刪除')
   press(); press(); press()
   // 不能開始的環節不會打斷目前這場
   assert.throws(() => act('enter', { stepId: 's3' }), /「沒設定」無法開始/)

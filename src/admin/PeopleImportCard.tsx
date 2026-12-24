@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
 import { parsePeople } from '../lib/csv'
 import { listZones } from '../lib/zones'
+import { useZoneRenamed } from './zoneRenamed'
 import { COLUMN_LABELS, rosterColumns } from '../lib/roster'
 import { BinaryFileError, ENCODING_LABELS, readTextFile } from '../lib/encoding'
 import { toast, toastError } from '../components/Toast'
@@ -28,6 +29,7 @@ export function PeopleImportCard() {
   /** 匯入目標；空字串 = 不分區 */
   const [importZone, setImportZone] = useState('')
   const [replaceZones, setReplaceZones] = useState(false)
+  useZoneRenamed((from, to) => setImportZone((current) => (current === from ? to : current)))
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 

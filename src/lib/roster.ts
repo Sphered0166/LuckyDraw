@@ -3,8 +3,8 @@
  * 以及單筆新增人員時的檢查。匯入整份名單的規則在 csv.ts。
  */
 
-import type { EventFlow, Person, Prize, RosterSettings } from '../store/types'
-import { nameKey, normalizeZone, zonesOf } from './zones.ts'
+import type { EventFlow, LotteryData, Person, Prize, RosterSettings } from '../store/types'
+import { listZones, nameKey, normalizeZone, parseZones, zonesOf } from './zones.ts'
 import { shortId } from './random.ts'
 
 export const DEFAULT_ROSTER: RosterSettings = { hasId: true, hasDept: true, zones: [] }
@@ -71,6 +71,64 @@ export function zoneUsage(
       .filter((step) => step.kind === 'relay' && step.relay?.zone === zone)
       .map((step) => step.title || '接力抽獎'),
   }
+}
+
+export type ZoneNameCheck = { ok: true; zone: string } | { ok: false; reason: string }
+
+/** 分區名稱能不能用。taken 是其他分區的名稱，比對時忽略大小寫、全半形與空白 */
+export function checkZoneName(name: string, taken: readonly string[]): ZoneNameCheck {
+  const zone = normalizeZone(name)
+  if (!zone) return { ok: false, reason: '請輸入分區名稱' }
+  // 這些符號在匯入檔與名單裡是「多個分區」的分隔，含在名稱裡會被拆成兩個分區
+  const parts = parseZones(zone)
+  if (parts.length !== 1 || parts[0] !== zone) return { ok: false, reason: '分區名稱不能含有「、，, ; | /」這些符號' }
+  if (taken.some((z) => nameKey(z) === nameKey(zone))) return { ok: false, reason: `已經有「${zone}」這個分區` }
+  return { ok: true, zone }
+}
+
+/** 改名前的檢查：要改的分區必須存在，新名稱不能和別的分區相同。通過時回傳整理過的新名稱 */
+export function planZoneRename(data: Pick<LotteryData, 'people' | 'prizes' | 'roster'>, from: string, name: string): ZoneNameCheck {
+  const all = listZones(data.people, data.prizes, data.roster.zones)
+  if (!from || !all.includes(from)) return { ok: false, reason: `找不到「${from}」這個分區` }
+  return checkZoneName(name, all.filter((zone) => zone !== from))
+}
+
+/** 一串分區名稱裡的舊名稱換成新的，位置不變 */
+export function renamedZones(zones: readonly string[], from: string, to: string): string[] {
+  return [...new Set(zones.map((zone) => (zone === from ? to : zone)))]
+}
+
+/** 內容沒有變動時回傳原陣列，不會觸發多餘的存檔 */
+function mapChanged<T>(list: readonly T[], change: (item: T) => T): T[] {
+  const next = list.map(change)
+  return next.some((item, i) => item !== list[i]) ? next : (list as T[])
+}
+
+export type ZoneScope = Pick<LotteryData, 'people' | 'prizes' | 'roster' | 'flow'>
+
+/** 分區改名：名單、獎項的限定分區、分區清單與接力環節一起換成新名稱，位置不變 */
+export function renameZoneIn(data: ZoneScope, from: string, to: string): ZoneScope {
+  const renamed = (zones: readonly string[]) => renamedZones(zones, from, to)
+  const steps = mapChanged(data.flow.steps, (step) =>
+    step.kind === 'relay' && step.relay?.zone === from ? { ...step, relay: { ...step.relay, zone: to } } : step,
+  )
+  return {
+    people: mapChanged(data.people, (p) => (zonesOf(p).includes(from) ? { ...p, zones: renamed(zonesOf(p)) } : p)),
+    prizes: mapChanged(data.prizes, (p) => (p.zones?.includes(from) ? { ...p, zones: renamed(p.zones) } : p)),
+    roster: { ...data.roster, zones: data.roster.zones.includes(from) ? renamed(data.roster.zones) : [...data.roster.zones, to] },
+    flow: steps === data.flow.steps ? data.flow : { ...data.flow, steps },
+  }
+}
+
+/**
+ * 還沒抽完（進行中或暫停中）而且用到這個分區的接力場次名稱。
+ * 場次是照分區名稱找人的，這時改名或刪除會讓它找不到人。
+ */
+export function openRelayUsing(
+  zone: string,
+  sessions: readonly { title: string; step: string; zone?: string | null }[],
+): string | null {
+  return sessions.find((session) => session.step !== 'finished' && session.zone === zone)?.title ?? null
 }
 
 export type PersonInput = { name: string; dept?: string; id?: string; zones?: readonly string[] }

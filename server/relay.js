@@ -25,6 +25,8 @@ const ORDERS = new Set(['relay', 'list', 'shuffle'])
 /** 傳給畫面的清單長度上限，完整內容仍保存在檔案裡 */
 const VIEW_LIMIT = 100
 const ROLL_NAMES = 40
+/** 與 src/lib/zones.ts 的 MAX_ZONE_LENGTH 一致 */
+const MAX_ZONE_LENGTH = 20
 
 export class RelayError extends Error {
   constructor(message, status = 400) {
@@ -78,8 +80,9 @@ const load = () => {
 }
 
 const isOpen = (session) => session.step !== 'finished'
-const outline = ({ id, stepId, title, step, history, current, peopleLeft, giftsLeft }) => ({
-  id, stepId, title, step, done: history.length, current, peopleLeft, giftsLeft,
+// zone 讓名單管理知道暫停中的場次用到哪個分區：場次照分區名稱找人，這時不能改名或刪除
+const outline = ({ id, stepId, title, step, zone, history, current, peopleLeft, giftsLeft }) => ({
+  id, stepId, title, step, zone, done: history.length, current, peopleLeft, giftsLeft,
 })
 
 function view({ version, session, saved }) {
@@ -326,6 +329,22 @@ function plan(data, input) {
   }
 }
 
+/**
+ * 分區改名。場次是照分區名稱找人的，而名單與場次不是同一次存檔：還沒抽完的場次用到時不能改，
+ * 否則中間按下去會找不到人而提前結束。抽完的場次一起換成新名稱，之後把沒到的人放回來才找得到。
+ * 回傳有沒有場次被改到。
+ */
+function renameZone({ session, saved }, input) {
+  const from = typeof input.from === 'string' ? input.from : ''
+  const to = typeof input.to === 'string' ? input.to.trim().slice(0, MAX_ZONE_LENGTH) : ''
+  if (!from || !to) throw new RelayError('無效的分區名稱')
+  const using = [...saved, ...(session ? [session] : [])].filter((s) => s.zone === from)
+  const busy = using.find(isOpen)
+  if (busy) throw new RelayError(`接力抽獎「${busy.title}」還沒抽完，正在使用「${from}」，抽完後才能改名`, 409)
+  for (const s of using) s.zone = to
+  return using.length > 0
+}
+
 let autoStop = null
 
 /** 沿用抽獎規則的「自動停止秒數」 */
@@ -381,6 +400,8 @@ export function relayAction(input) {
       saved = [...saved, session]
     }
     session = null
+  } else if (action === 'rename-zone') {
+    if (!renameZone(state, input)) return view(state)
   } else {
     if (!session) throw new RelayError('目前沒有進行中的接力抽獎', 409)
     if (action === 'press') {

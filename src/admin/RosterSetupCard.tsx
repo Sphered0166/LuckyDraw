@@ -1,11 +1,13 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useStore } from '../store/useStore'
-import { useRelay } from '../store/relay'
+import { freshRelaySessions, renameRelayZone, useRelay, type RelayOutline } from '../store/relay'
 import { listZones, MAX_ZONE_LENGTH, normalizeZone, zonesOf } from '../lib/zones'
-import { zoneUsage } from '../lib/roster'
+import { openRelayUsing, planZoneRename, zoneUsage } from '../lib/roster'
 import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Section } from './ui'
+import { ZoneChip } from './ZoneChip'
+import { announceZoneRenamed } from './zoneRenamed'
 
 /** 沒有工號時，同一個人靠什麼判斷——直接寫給操作的人看 */
 function identityNote(hasId: boolean, hasDept: boolean): string {
@@ -24,10 +26,17 @@ export function RosterSetupCard() {
   const updateRoster = useStore((s) => s.updateRoster)
   const addZone = useStore((s) => s.addZone)
   const removeZone = useStore((s) => s.removeZone)
+  const renameZone = useStore((s) => s.renameZone)
 
   const [name, setName] = useState('')
   /** 等待確認刪除的分區 */
   const [asking, setAsking] = useState<string | null>(null)
+  /** 正在改名的分區 */
+  const [editing, setEditing] = useState<string | null>(null)
+  /** 改名正在向伺服器確認 */
+  const [busy, setBusy] = useState(false)
+  /** 剛結束改名的分區：鍵盤焦點放回它的改名按鈕 */
+  const [refocus, setRefocus] = useState<string | null>(null)
 
   const zones = useMemo(() => listZones(people, prizes, roster.zones).filter(Boolean), [people, prizes, roster.zones])
   const headcount = useMemo(() => {
@@ -47,7 +56,57 @@ export function RosterSetupCard() {
     setName('')
   }
 
-  const remove = (zone: string) => {
+  /** 還沒抽完的接力抽獎（含暫停中）是照分區名稱找人的，這時改名或刪除會讓它沒有人可抽 */
+  const warnIfBusy = (zone: string, doing: string, sessions: readonly RelayOutline[] = useRelay.getState().view.sessions) => {
+    const title = openRelayUsing(zone, sessions)
+    if (title) toastError(`接力抽獎「${title}」還沒抽完，正在使用「${zone}」，抽完後才能${doing}`)
+    return title !== null
+  }
+
+  const stopEditing = (zone: string) => {
+    setEditing(null)
+    setRefocus(zone)
+  }
+
+  const rename = async (from: string, name: string) => {
+    const plan = planZoneRename(useStore.getState(), from, name)
+    if (!plan.ok) {
+      toastError(plan.reason)
+      return
+    }
+    if (plan.zone === from) {
+      stopEditing(from)
+      return
+    }
+    setBusy(true)
+    try {
+      // 由伺服器判斷有沒有場次正在使用，並把已抽完場次裡的名稱一起換掉
+      const blocked = await renameRelayZone(from, plan.zone)
+      if (blocked) {
+        toastError(blocked)
+        return
+      }
+      const res = renameZone(from, plan.zone)
+      if (!res.ok) {
+        toastError(res.reason)
+        return
+      }
+      announceZoneRenamed(from, plan.zone)
+      toast(`已把分區「${from}」改名為「${plan.zone}」`)
+      stopEditing(plan.zone)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 刪除前向伺服器要最新的場次再確認一次：畫面上的清單可能慢一步 */
+  const remove = async (zone: string) => {
+    const sessions = await freshRelaySessions()
+    if (!sessions) {
+      toastError(`連不到抽獎服務，無法確認接力抽獎有沒有用到「${zone}」，請稍後再試`)
+      return
+    }
+    if (warnIfBusy(zone, '刪除', sessions)) return
     const res = removeZone(zone)
     if (!res.ok) toastError(res.reason)
     else toast(res.people ? `已刪除分區「${zone}」，${res.people} 人移出這個分區` : `已刪除分區「${zone}」`)
@@ -55,15 +114,10 @@ export function RosterSetupCard() {
 
   /** 有人在裡面才需要再確認；會被擋下的情況直接顯示原因 */
   const askRemove = (zone: string) => {
-    // 進行中的接力抽獎是照分區找人的，刪掉分區會讓它沒有人可抽
-    const relay = useRelay.getState().view.session
-    if (relay && relay.step !== 'finished' && relay.zone === zone) {
-      toastError(`接力抽獎「${relay.title}」正在使用「${zone}」，結束後才能刪除`)
-      return
-    }
+    if (warnIfBusy(zone, '刪除')) return
     const usage = zoneUsage(zone, { people, prizes, flow })
     if (usage.people > 0 && !usage.prizes.length && !usage.relays.length) setAsking(zone)
-    else remove(zone)
+    else void remove(zone)
   }
 
   return (
@@ -96,13 +150,20 @@ export function RosterSetupCard() {
           {zones.length > 0 ? (
             <div className="zone-chips" style={{ marginBottom: 10 }}>
               {zones.map((zone) => (
-                <span key={zone} className="chip is-static">
-                  {zone}
-                  <small>{headcount.get(zone) ?? 0} 人</small>
-                  <button type="button" aria-label={`刪除分區 ${zone}`} title={`刪除分區「${zone}」`} onClick={() => askRemove(zone)}>
-                    ×
-                  </button>
-                </span>
+                <ZoneChip
+                  key={zone}
+                  zone={zone}
+                  count={headcount.get(zone) ?? 0}
+                  editing={editing === zone}
+                  busy={busy}
+                  refocus={refocus === zone}
+                  onEdit={() => {
+                    if (!warnIfBusy(zone, '改名')) setEditing(zone)
+                  }}
+                  onCancel={() => stopEditing(zone)}
+                  onRename={(name) => void rename(zone, name)}
+                  onRemove={() => askRemove(zone)}
+                />
               ))}
             </div>
           ) : (
@@ -125,7 +186,7 @@ export function RosterSetupCard() {
             </button>
           </form>
           <span className="hint">
-            同一個人可以屬於多個分區，在下方「名單總覽」逐人勾選，或匯入時指定。哪個分區能抽哪些獎項，到「分區設定」。
+            按 ✎ 可以改名，名單、獎項與接力環節裡的名稱會一起更新。同一個人可以屬於多個分區，在下方「名單總覽」逐人勾選，或匯入時指定。哪個分區能抽哪些獎項，到「分區設定」。
           </span>
         </div>
       </Section>
@@ -137,7 +198,7 @@ export function RosterSetupCard() {
         message={`目前有 ${asking ? headcount.get(asking) ?? 0 : 0} 人屬於這個分區，刪除後他們會移出這個分區，人員本身與其他分區保留。`}
         confirmText="確認刪除"
         onConfirm={() => {
-          if (asking) remove(asking)
+          if (asking) void remove(asking)
           setAsking(null)
         }}
         onCancel={() => setAsking(null)}

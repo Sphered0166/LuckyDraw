@@ -25,6 +25,8 @@ export type RelayOutline = {
   stepId: string | null
   title: string
   step: RelayStep
+  /** null 代表不分區 */
+  zone: string | null
   done: number
   current: RelayPerson | null
   peopleLeft: number
@@ -33,8 +35,6 @@ export type RelayOutline = {
 
 export type RelaySession = RelayOutline & {
   order: RelayOrder
-  /** null 代表不分區 */
-  zone: string | null
   prizeIds: string[]
   /** 滾動時輪播的內容：抽人時是人，抽獎品時是獎品 */
   roll: (RelayPerson | { prizeName: string; gift: string })[]
@@ -45,7 +45,7 @@ export type RelaySession = RelayOutline & {
 
 /** version 只會變大，用來丟棄較晚送達的舊狀態 */
 export type RelayView = { version: number; session: RelaySession | null; sessions: RelayOutline[] }
-export type RelayInput = Partial<RelayConfig> & { personId?: string; stepId?: string; id?: string }
+export type RelayInput = Partial<RelayConfig> & { personId?: string; stepId?: string; id?: string; from?: string; to?: string }
 export type RelayAction = 'start' | 'press' | 'skip' | 'recall' | 'end' | 'enter' | 'pause' | 'resume' | 'discard'
 export type RelayPlan = { members: number; people: number; gifts: number }
 
@@ -122,6 +122,26 @@ export function useRelaySync() {
       document.removeEventListener('visibilitychange', pull)
     }
   }, [mode])
+}
+
+/**
+ * 分區改名前先問伺服器（場次存在伺服器上，畫面上的清單可能慢一步）：
+ * 還沒抽完的場次用到這個分區就不能改，回傳原因；可以改時抽完的場次會一起換成新名稱，回傳 null。
+ */
+export async function renameRelayZone(from: string, to: string): Promise<string | null> {
+  if (useStorage.getState().mode !== 'json') return null
+  const res = await postRelay({ action: 'rename-zone', from, to })
+  useRelay.getState().receive(res.view)
+  return res.error ?? null
+}
+
+/** 向伺服器要最新的場次清單；連不到時回傳 null，不能當成「沒有場次」 */
+export async function freshRelaySessions(): Promise<RelayOutline[] | null> {
+  if (useStorage.getState().mode !== 'json') return []
+  const view = await fetchRelay()
+  if (!view) return null
+  useRelay.getState().receive(view)
+  return view.sessions
 }
 
 export const isOpenRelay = (s: RelayOutline) => s.step !== 'finished'

@@ -180,7 +180,7 @@ test('手機一次送來大量記錄：整批不採用，伺服器不會卡住',
 
 test('接力抽獎：手機只能按鈕、跳過、切換與結束，不能自訂場次或刪除進度', async () => {
   const start = { action: 'start', order: 'list', zone: null, prizeIds: ['small'] }
-  for (const body of [start, { action: 'preview', zone: null, prizeIds: ['small'] }, { action: 'discard', id: 'x' }, { action: 'resume', id: 'x' }, { action: 'recall', personId: 'E1' }]) {
+  for (const body of [start, { action: 'preview', zone: null, prizeIds: ['small'] }, { action: 'discard', id: 'x' }, { action: 'resume', id: 'x' }, { action: 'recall', personId: 'E1' }, { action: 'rename-zone', from: 'a', to: 'b' }]) {
     assert.equal((await phone('POST', '/api/relay', body)).status, 403, body.action)
   }
   assert.equal((await pc('GET', '/api/relay')).json.session, null)

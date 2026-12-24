@@ -17,8 +17,8 @@ import type {
 } from './types'
 import { activeFlowStep, isDrawStep, normalizePages, prizeStep, sourcePagesOf, stepOfPrize, unplacedPrizes } from '../lib/flow'
 import { resolvePrizeEffect } from '../lib/prizeEffect'
-import { eligiblePeople, listZones, nameKey, normalizePrizeZones, normalizeZone, parseZones, zonesOf } from '../lib/zones'
-import { adoptZones, buildPerson, DEFAULT_ROSTER, mergeRoster, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
+import { eligiblePeople, listZones, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
+import { adoptZones, buildPerson, checkZoneName, DEFAULT_ROSTER, mergeRoster, planZoneRename, renameZoneIn, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
 import { demoPeople } from '../lib/csv'
 import { uid } from '../lib/random'
 import { checkGiftItems, giftTotal, normalizeGiftItems } from '../lib/gifts'
@@ -331,6 +331,8 @@ type Actions = {
   addZone: (name: string) => { ok: boolean; reason?: string }
   /** 刪除分區並把人移出；還有獎項或接力環節限定這個分區時不刪 */
   removeZone: (zone: string) => { ok: true; people: number } | { ok: false; reason: string }
+  /** 分區改名：名單、獎項、分區清單與接力環節一起換；people 是屬於這個分區的人數 */
+  renameZone: (from: string, name: string) => { ok: true; people: number } | { ok: false; reason: string }
   clearPending: () => number
   loadDemo: (replace: boolean) => void
   savePrizes: (prizes: Prize[]) => { ok: boolean; reason?: string }
@@ -388,20 +390,28 @@ export const useStore = create<LotteryStore>()((set, get) => ({
 
   addZone: (name) => {
     const s = get()
-    const zone = normalizeZone(name)
-    if (!zone) return { ok: false, reason: '請輸入分區名稱' }
-    // 這些符號在匯入檔與名單裡是「多個分區」的分隔，含在名稱裡會被拆成兩個分區
-    const parts = parseZones(zone)
-    if (parts.length !== 1 || parts[0] !== zone) return { ok: false, reason: '分區名稱不能含有「、，, ; | /」這些符號' }
-    if (listZones(s.people, s.prizes, s.roster.zones).some((z) => nameKey(z) === nameKey(zone))) {
-      return { ok: false, reason: `已經有「${zone}」這個分區` }
-    }
-    set({ roster: { ...s.roster, zones: [...s.roster.zones, zone] } })
+    const checked = checkZoneName(name, listZones(s.people, s.prizes, s.roster.zones))
+    if (!checked.ok) return checked
+    set({ roster: { ...s.roster, zones: [...s.roster.zones, checked.zone] } })
     return { ok: true }
+  },
+
+  renameZone: (from, name) => {
+    const s = get()
+    const checked = planZoneRename(s, from, name)
+    if (!checked.ok) return checked
+    if (checked.zone === from) return { ok: true, people: 0 }
+    // 誰屬於哪個分區沒有變，能抽的人與「本輪人數」都不必重算
+    set(renameZoneIn(s, from, checked.zone))
+    return { ok: true, people: zoneUsage(from, s).people }
   },
 
   removeZone: (zone) => {
     const s = get()
+    // 別的視窗可能已經把它改名或刪掉：不能回報成「已刪除」
+    if (!zone || !listZones(s.people, s.prizes, s.roster.zones).includes(zone)) {
+      return { ok: false, reason: `找不到「${zone}」這個分區，可能已經改名或刪除` }
+    }
     const usage = zoneUsage(zone, s)
     if (usage.prizes.length) {
       return { ok: false, reason: `獎項「${usage.prizes.join('、')}」限定了「${zone}」，請先到「分區設定」取消勾選` }
