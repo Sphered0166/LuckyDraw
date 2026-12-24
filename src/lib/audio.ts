@@ -162,15 +162,19 @@ export class BgmPlayer {
     return false
   }
 
-  /** 直接以 URL 裝載（後端提供 /api/assets/xxx 時用這條路徑，省掉一次 Blob 中轉） */
-  async loadUrl(url: string, opts: { volume: number; loop: boolean; play: boolean }) {
+  /**
+   * 直接以 URL 裝載（後端提供 /api/assets/xxx 時用這條路徑，省掉一次 Blob 中轉）。
+   * play 傳 'keep' 代表「原本在播就接著播新的，原本沒播就不播」，播放中換一首時使用。
+   */
+  async loadUrl(url: string, opts: { volume: number; loop: boolean; play: boolean | 'keep' }) {
+    const play = opts.play === 'keep' ? !this.paused : opts.play
     this.stop()
     const el = new Audio(url)
     el.preload = 'auto'
     el.volume = clamp01(opts.volume)
     el.loop = opts.loop
     this.el = el
-    if (opts.play) {
+    if (play) {
       try {
         await el.play()
         return true

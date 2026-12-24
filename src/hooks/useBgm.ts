@@ -86,12 +86,22 @@ export function useBgm(suspended = false): BgmApi {
       const url = await resolveAssetUrl(bgmAssetId)
       if (cancelled) return
       if (!url) {
+        // 新的檔案讀不到：停掉上一首，按鈕也要如實顯示沒在播
+        player.stop()
         setReady(false)
+        setPlaying(false)
+        setBgmPlaying(false)
         return
       }
-      await player.loadUrl(url, { volume: bgmVolume, loop: bgmLoop, play: false })
+      // 播放中換了一首：新的接著播；原本沒在播就只載入，由下面的自動播放決定
+      const wasPlaying = !player.paused
+      const resumed = await player.loadUrl(url, { volume: bgmVolume, loop: bgmLoop, play: 'keep' })
       if (cancelled) return
       setReady(true)
+      if (!wasPlaying) return
+      setPlaying(resumed)
+      setBlocked(!resumed)
+      setBgmPlaying(resumed)
     })()
 
     return () => {
