@@ -1,4 +1,4 @@
-import type { LotteryData, Person, Prize, WinRecord } from '../store/types'
+import type { LotteryData, Person, Prize, VoidedRecord, WinRecord } from '../store/types'
 import type { RelayInput, RelayPlan, RelayView } from '../store/relay'
 import { authHeaders, getStoredRemoteToken } from './remoteAuth'
 
@@ -25,6 +25,7 @@ export type RemoteState = {
   people?: Person[]
   prizes?: Prize[]
   records?: WinRecord[]
+  voided?: VoidedRecord[]
   settings?: Partial<LotteryData>
   rev?: number
   updatedAt?: number
@@ -143,6 +144,26 @@ export async function patchState(patch: StatePatch): Promise<SaveResult | null> 
   }
 }
 
+export type VoidInput = { ids: string[]; removePeople?: boolean; redraw?: boolean }
+/** voided：實際作廢的記錄；有 error 時沒有作廢任何一筆 */
+export type VoidResult = { voided?: string[]; removedPeople?: number; error?: string }
+
+/** 作廢中獎記錄，由伺服器執行（見 server/void.js） */
+export async function postVoid(input: VoidInput): Promise<VoidResult> {
+  try {
+    const res = await fetch('/api/records/void', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(input),
+    })
+    const data = (await res.json()) as VoidResult
+    return res.ok ? data : { error: data.error || '作廢失敗，請再試一次' }
+  } catch {
+    // 也可能是伺服器已經作廢、只是回應沒送到：不能說「沒有作廢」
+    return { error: '連不到抽獎服務，不確定有沒有作廢。請看這筆記錄還在不在，還在的話再試一次' }
+  }
+}
+
 export async function fetchRelay(fresh = false): Promise<RelayView | null> {
   try {
     const res = await fetch(fresh ? '/api/relay?fresh=1' : '/api/relay', { cache: 'no-store', headers: authHeaders() })
@@ -251,6 +272,30 @@ export async function deleteAssetFile(id: string): Promise<void> {
     await fetch(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() })
   } catch {
     /* 資源已不存在時忽略 */
+  }
+}
+
+/**
+ * 這些上傳的檔案（背景圖、音樂、影片、簡報）有哪些不在這台電腦上。只問在不在，不下載內容。
+ * 連不到服務、或伺服器回的不是「在／不在」時回傳 null：沒辦法確認，不能當成「都在」。
+ */
+export async function missingAssetFiles(ids: readonly string[]): Promise<string[] | null> {
+  const BATCH = 6
+  const exists = async (id: string) => {
+    const res = await fetch(apiAssetUrl(id), { method: 'HEAD', headers: authHeaders(), cache: 'no-store' })
+    if (res.status !== 200 && res.status !== 404) throw new Error(`無法確認檔案是否存在（${res.status}）`)
+    return res.ok
+  }
+  try {
+    let missing: string[] = []
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const part = ids.slice(i, i + BATCH)
+      const found = await Promise.all(part.map(exists))
+      missing = [...missing, ...part.filter((_, at) => !found[at])]
+    }
+    return missing
+  } catch {
+    return null
   }
 }
 

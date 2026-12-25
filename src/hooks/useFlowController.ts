@@ -16,6 +16,8 @@ import {
 } from '../lib/flow'
 import { sameClick, startPolling, type ClickProgress } from '../lib/polling'
 import { toastError } from '../components/Toast'
+import { flowStart } from '../lib/flowAdvance'
+import { useFlowAdvance } from './useFlowAdvance'
 import type { FlowDeck } from '../store/types'
 
 /** 原生放映期間多久查一次 PowerPoint 的狀態（跟上用簡報筆直接翻頁的情況） */
@@ -40,6 +42,8 @@ export function useFlowController() {
   const activeIndex = flow.steps.findIndex((step) => step.id === flow.activeStepId)
   const reusableDecks = (flow.decks ?? []).filter((deck) => deck.pages.length > 0)
   const nativeDeck = active ? nativeDeckOf(active) : null
+  /** 還沒進流程時按「開始」會去哪一步、按鈕上寫什麼：有抽獎進度就接續，不是從第一步重來 */
+  const start = flowStart(useFlowAdvance(), flow.steps)
 
   const activate = async (id: string | null, slideIndex = 0) => {
     if (phase === 'rolling') {
@@ -67,7 +71,7 @@ export function useFlowController() {
   }
 
   const changeStep = (delta: -1 | 1) => {
-    const next = flow.steps[activeIndex + delta]
+    const next = delta === 1 && activeIndex < 0 ? start.step : flow.steps[activeIndex + delta]
     if (next) void activate(next.id, startIndexOf(next))
   }
 
@@ -220,6 +224,7 @@ export function useFlowController() {
     activeIndex,
     reusableDecks,
     nativeDeck,
+    start,
     cueBusy,
     nativeRunning,
     nativeClick,

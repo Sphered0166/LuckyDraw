@@ -17,7 +17,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { defaultPeople, defaultPrizes, defaultRecords, defaultSettings } from './defaults.js'
+import { defaultPeople, defaultPrizes, defaultRecords, defaultSettings, defaultVoided } from './defaults.js'
 
 const ROOT = process.cwd()
 // 桌面版把資料放到 Windows 使用者目錄，避免安裝目錄無寫入許可權；
@@ -31,6 +31,8 @@ const SECTION_FILES = {
   people: 'people.json',
   prizes: 'prizes.json',
   records: 'records.json',
+  // 作廢的中獎記錄：不計入名額與中獎次數，留著備查
+  voided: 'voided.json',
   settings: 'settings.json',
 }
 
@@ -104,6 +106,7 @@ export function ensureData() {
     people: defaultPeople,
     prizes: defaultPrizes,
     records: defaultRecords,
+    voided: defaultVoided,
     settings: defaultSettings,
   }
 
@@ -129,6 +132,12 @@ function bumpMeta() {
   return next
 }
 
+/** 作廢清單。檔案內容不是清單（手動改壞）時當成沒有，不能讓抽獎跟著失敗 */
+function readVoided() {
+  const list = readJson(path.join(DATA_DIR, SECTION_FILES.voided), defaultVoided())
+  return Array.isArray(list) ? list : []
+}
+
 export function readAll() {
   ensureData()
   const meta = readMeta()
@@ -136,6 +145,7 @@ export function readAll() {
     people: readJson(path.join(DATA_DIR, SECTION_FILES.people), defaultPeople()),
     prizes: readJson(path.join(DATA_DIR, SECTION_FILES.prizes), defaultPrizes()),
     records: readJson(path.join(DATA_DIR, SECTION_FILES.records), defaultRecords()),
+    voided: readVoided(),
     settings: readJson(path.join(DATA_DIR, SECTION_FILES.settings), defaultSettings()),
     rev: meta.rev,
     updatedAt: meta.updatedAt,
@@ -161,7 +171,8 @@ export function writeSections(patch) {
   ensureData()
   const written = []
 
-  for (const key of ['people', 'prizes', 'records']) {
+  // 作廢時先寫作廢清單、再寫中獎記錄：寫到一半失敗，記錄頂多兩邊都有（再作廢一次就補齊），不會兩邊都沒有
+  for (const key of ['voided', 'records', 'people', 'prizes']) {
     if (patch[key] === undefined) continue
     if (!Array.isArray(patch[key])) throw new Error(`${key} 必須是陣列`)
     writeJson(path.join(DATA_DIR, SECTION_FILES[key]), patch[key])
@@ -175,6 +186,8 @@ export function writeSections(patch) {
     const current = readJson(file, defaultRecords())
     const ids = new Set(current.map((r) => r.id))
     const rounds = new Set(current.map((r) => r.round))
+    // 已經作廢的記錄也算看過：畫面較舊的視窗重送時，不能把它加回來
+    for (const r of readVoided()) if (r?.id !== undefined) ids.add(r.id)
     const incoming = patch.appendRecords.filter((r) => r && !ids.has(r.id)) // 重送的不重複寫入
     // 同一輪只認第一份結果，避免兩台裝置同時收尾時抽出兩組得主
     const conflictRounds = [...new Set(incoming.filter((r) => rounds.has(r.round)).map((r) => r.round))]
@@ -253,6 +266,19 @@ export function readAsset(id) {
     return fs.readFileSync(full)
   } catch {
     return null
+  }
+}
+
+/** 上傳的檔案在不在；只看檔案系統，不把內容讀進來 */
+export function assetExists(id) {
+  const safe = safeAssetId(id)
+  if (!safe) return false
+  const full = path.join(ASSETS_DIR, safe)
+  if (!full.startsWith(ASSETS_DIR + path.sep)) return false
+  try {
+    return fs.statSync(full).isFile()
+  } catch {
+    return false
   }
 }
 

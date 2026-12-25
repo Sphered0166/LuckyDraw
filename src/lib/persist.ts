@@ -66,6 +66,7 @@ function snapshotRefs() {
     people: s.people,
     prizes: s.prizes,
     records: s.records,
+    voided: s.voided,
     copy: s.copy,
     audio: s.audio,
     background: s.background,
@@ -98,6 +99,12 @@ function buildPatch(cur: Refs): StatePatch | null {
     } else {
       patch.records = cur.records
     }
+    dirty = true
+  }
+
+  // 作廢在有後端時由伺服器執行；這裡只會在清空記錄、匯入備份與離線模式時送出整份
+  if (cur.voided !== refs.voided) {
+    patch.voided = cur.voided
     dirty = true
   }
 
@@ -206,6 +213,7 @@ export async function hydrate(): Promise<StorageMode> {
         people: remote.people,
         prizes: remote.prizes,
         records: remote.records,
+        voided: remote.voided,
         ...(remote.settings ?? {}),
       })
       lastRev = remote.rev ?? 0
@@ -291,6 +299,7 @@ async function pullRemote(since?: number): Promise<void> {
       people: remote.people,
       prizes: remote.prizes,
       records: remote.records,
+      voided: remote.voided,
       ...(remote.settings ?? {}),
     })
     return

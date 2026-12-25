@@ -4,7 +4,7 @@
  * 和獨立 Node 服務（server/index.js）沿用，保證開發與生產行為一致。
  */
 
-import { DATA_DIR, ensureData, readAll, readMeta, writeSections, saveAsset, readAsset, deleteAssetFile, mimeOf } from './store.js'
+import { DATA_DIR, ensureData, readAll, readMeta, writeSections, saveAsset, readAsset, assetExists, deleteAssetFile, mimeOf } from './store.js'
 import { currentBuild, parseRequestUrl, readBody, sendBufferWithRange, sendJson } from './http.js'
 import { attachEventStream, broadcastEvent, broadcastRaw, onlineDeviceIds, revokeRemoteEventClients } from './sse.js'
 import {
@@ -29,8 +29,9 @@ import {
   setRemoteEnabled,
   verifyToken,
 } from './remote.js'
-import { RelayError, relayAction, relayView, relayViewFresh, resetRelay } from './relay.js'
+import { RelayError, relayAction, relayRefresh, relayView, relayViewFresh, resetRelay } from './relay.js'
 import { scopeRemotePatch } from './remote-scope.js'
+import { VoidError, voidRecords } from './void.js'
 import {
   handleUpdaterApi,
   notifyUpdaterState,
@@ -64,6 +65,8 @@ function remoteInfoFor(req, auth) {
 }
 
 const REMOTE_RELAY_ACTIONS = new Set(['press', 'skip', 'end', 'enter', 'pause'])
+/** 這些資料改了之後，接力場次還有多少人、多少獎品要重算 */
+const RELAY_INPUTS = ['people', 'prizes', 'records', 'appendRecords']
 const LIVE_TYPES = new Set(['hello', 'bye', 'syncRequest', 'phase', 'stopRequest', 'cmd', 'dataInvalidate'])
 
 /** 檔案的上傳、刪除與簡報匯入只限執行本程式的電腦；回傳 true 代表已回絕 */
@@ -209,25 +212,58 @@ export async function handleApi(req, res) {
       if (req.method === 'GET') {
         // 各裝置每隔幾秒輪詢一次：沒有變更時只回版本號，不重送整份名單
         const { rev } = readMeta()
-        sendJson(res, 200, url.searchParams.get('since') === String(rev) ? { rev, unchanged: true } : readAll())
+        if (url.searchParams.get('since') === String(rev)) {
+          sendJson(res, 200, { rev, unchanged: true })
+          return true
+        }
+        // 作廢清單記著誰沒到、誰放棄，遙控用不到：只給這台電腦
+        const { voided, ...shared } = readAll()
+        sendJson(res, 200, auth.local ? { ...shared, voided } : shared)
         return true
       }
       if (req.method === 'PATCH' || req.method === 'PUT') {
         const raw = await readBody(req, auth.local ? JSON_LIMIT : REMOTE_JSON_LIMIT)
         const input = JSON.parse(raw.toString('utf8') || '{}')
         // 遙控裝置只能寫入遙控需要的部分（見 remote-scope.js）；電腦本機不受限制
-        const scoped = auth.local ? null : scopeRemotePatch(input, readAll())
+        const before = readAll()
+        const scoped = auth.local ? null : scopeRemotePatch(input, before)
         const patch = scoped ? scoped.patch : input
-        const recordsCleared = Array.isArray(patch.records) && patch.records.length === 0 && readAll().records.length > 0
+        const emptied = (key) => Array.isArray(patch[key]) && patch[key].length === 0
+        // 清空記錄：中獎記錄清掉了，或是先全部作廢、再把作廢清單一起清掉
+        const recordsCleared = emptied('records') && (before.records.length > 0 || (emptied('voided') && before.voided.length > 0))
         const result = writeSections(patch)
         sendJson(res, 200, scoped ? { ...result, ignored: scoped.ignored, rejectedRounds: scoped.rejectedRounds } : result)
         if (recordsCleared) {
           broadcastEvent('records-cleared', result.rev)
           resetRelay()
+        } else if (patch && typeof patch === 'object' && (RELAY_INPUTS.some((key) => key in patch) || patch.settings?.draw)) {
+          // 存檔已經成功；接力場次的人數只是跟著重算，失敗時不能讓這次存檔看起來沒存到
+          try {
+            relayRefresh()
+          } catch (error) {
+            console.error('[relay] 資料變動後重算場次失敗', error)
+          }
         }
         if (patch.settings?.flow) broadcastEvent('flow-changed', result.rev)
         return true
       }
+    }
+
+    /* ---------------- 作廢中獎記錄 ---------------- */
+    if (pathname === '/api/records/void' && req.method === 'POST') {
+      // 和名單、獎項一樣只能在電腦上改：手機拿到配對碼不應該能取消別人的中獎
+      if (!auth.local) {
+        sendJson(res, 403, { error: '作廢中獎記錄只能在執行本程式的電腦上進行' })
+        return true
+      }
+      const input = JSON.parse((await readBody(req, 512 * 1024)).toString('utf8') || '{}')
+      try {
+        sendJson(res, 200, voidRecords(input))
+      } catch (error) {
+        if (!(error instanceof VoidError)) throw error
+        sendJson(res, error.status, { error: error.message })
+      }
+      return true
     }
 
     /* ---------------- 接力抽獎 ---------------- */
@@ -287,6 +323,13 @@ export async function handleApi(req, res) {
 
     if (pathname.startsWith('/api/assets/')) {
       const id = decodeURIComponent(pathname.slice('/api/assets/'.length))
+
+      // 只問在不在（匯入備份後檢查缺了哪些檔案）：不必把整個檔案讀進來
+      if (req.method === 'HEAD') {
+        res.writeHead(assetExists(id) ? 200 : 404)
+        res.end()
+        return true
+      }
 
       if (req.method === 'GET') {
         const data = readAsset(id)

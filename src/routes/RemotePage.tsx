@@ -177,6 +177,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
     active,
     activeIndex,
     reusableDecks,
+    start,
     cueBusy,
     nativeRunning,
     nativeClick,
@@ -329,6 +330,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
             active={active}
             activeIndex={activeIndex}
             reusableDecks={reusableDecks}
+            startLabel={start.label}
             prizes={prizes}
             prize={prize}
             remaining={remaining}

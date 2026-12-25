@@ -336,3 +336,293 @@ test('離開期間，等著上台的人在別處中了獎：回來時自動換�
     assert.equal(new Set(winners()).size, 3)
   }
 })
+
+
+const late = { id: 'L1', name: '晚到的人', dept: '部' }
+
+test('排好順序之後才加進名單的人：排到最後，不會輪不到', () => {
+  for (const order of ['list', 'shuffle']) {
+    setup({ people: crew(2), prizes: [one('A', 5)] })
+    act('start', { order, zone: null, prizeIds: ['A'] })
+    let s = press()
+    while (s.step !== 'result') s = press() // 第一位抽完
+    writeSections({ people: [...readAll().people, late] })
+    playAll()
+    assert.equal(winners().length, 3, order)
+    assert.equal(winners().at(-1), 'L1', order)
+  }
+})
+
+test('排好順序後名單整份重新匯入、編號都換了：照新名單接著抽，不會直接結束', () => {
+  setup({ people: crew(3), prizes: [one('A', 5)] })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  press(); press(); press() // E0 中獎
+  const [first] = readAll().people
+  writeSections({ people: [first, { id: 'N1', name: '員工1', dept: '部' }, { id: 'N2', name: '員工2', dept: '部' }] })
+  playAll()
+  assert.deepEqual(winners(), ['E0', 'N1', 'N2'])
+  assert.deepEqual(relayView().session.skipped, [], '已經不在名單上的舊編號不列為跳過')
+})
+
+test('輪到時已無資格而被略過的人：資格恢復後可以放回；還是沒有資格時說明原因', () => {
+  setup({ people: crew(3), prizes: [one('A', 3), one('B', 1)] })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  const { people, settings } = readAll()
+  writeSections({ appendRecords: [{ id: 'x', person: people[0], prizeId: 'B', prizeName: 'B', gift: 'B', round: 'x', time: '' }] })
+  assert.equal(press().current.id, 'E1', 'E0 已在別處中獎，輪到時略過')
+  assert.deepEqual(relayView().session.skipped.map((s) => [s.id, s.reason]), [['E0', 'ineligible']])
+  assert.throws(() => act('recall', { personId: 'E0' }), /員工0.*資格/)
+  assert.equal(relayView().session.skipped.length, 1, '沒放回成功，仍在跳過名單')
+
+  writeSections({ settings: { draw: { ...settings.draw, maxWinsPerPerson: 2 } } }) // 放寬成每人可中 2 次
+  assert.deepEqual(act('recall', { personId: 'E0' }).session.upcoming.map((p) => p.id), ['E2', 'E0'])
+  playAll()
+  assert.deepEqual(winners(), ['E0', 'E1', 'E2', 'E0'])
+})
+
+test('抽完的場次：補了獎品或加了人之後可以接著抽；沒得抽時說明原因', () => {
+  setup({ people: crew(4), prizes: [one('A', 2)] })
+  act('start', { order: 'relay', zone: null, prizeIds: ['A'] })
+  assert.throws(() => act('continue'), /還沒抽完/)
+  playAll()
+  assert.equal(winners().length, 2)
+  assert.throws(() => act('continue'), /獎品/)
+  writeSections({ prizes: [one('A', 3)] })
+  let s = act('continue').session
+  assert.deepEqual([s.step, s.peopleLeft, s.giftsLeft, s.done], ['person', 2, 1, 2])
+  playAll()
+  assert.equal(new Set(winners()).size, 3)
+
+  setup({ people: crew(2), prizes: [one('A', 5)] })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  playAll()
+  assert.throws(() => act('continue'), /沒有.*人/)
+  writeSections({ people: [...readAll().people, late] })
+  s = act('continue').session
+  assert.deepEqual([s.step, s.upcoming.map((p) => p.id)], ['order', ['L1']])
+  playAll()
+  assert.deepEqual(winners(), ['E0', 'E1', 'L1'])
+})
+
+test('提早結束的場次可以接著抽，從原本的下一位開始', () => {
+  setup({ people: crew(3), prizes: [one('A', 3)] })
+  const post = (stepId) => relayAction({ action: 'enter', stepId, expect: relayView().version })
+  const { settings } = readAll()
+  writeSections({ settings: { flow: { ...settings.flow, activeStepId: null, slideIndex: 0, steps: [{ id: 'r1', kind: 'relay', title: '加碼', slideAssetIds: [], prizeId: null, relay: { order: 'list', zone: null, prizeIds: ['A'] } }] } } })
+  try {
+    post('r1')
+    press(); press(); press() // E0 中獎
+    act('end')
+    assert.equal(relayView().session, null)
+    const [ended] = relayViewFresh().sessions
+    assert.deepEqual([ended.step, ended.peopleLeft, ended.giftsLeft], ['finished', 2, 2])
+    assert.equal(post('r1').session.step, 'finished')
+    assert.deepEqual(act('continue').session.upcoming.map((p) => p.id), ['E1', 'E2'])
+    playAll()
+    assert.deepEqual(winners(), ['E0', 'E1', 'E2'])
+  } finally {
+    writeSections({ settings: { flow: settings.flow } })
+  }
+})
+
+test('API：名單或獎項在別處改了，場次的人數、獎品數與順序跟著更新；滾動中不動版本號', async () => {
+  setup({ people: crew(3), prizes: [one('A', 2)] })
+  const post = async (body) => {
+    const res = await fetch(`${base}/api/relay`, { method: 'POST', body: JSON.stringify(body) })
+    return { status: res.status, ...(await res.json()) }
+  }
+  const patch = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
+  let state = await post({ action: 'start', order: 'list', zone: null, prizeIds: ['A'] })
+  assert.deepEqual([state.session.peopleLeft, state.session.giftsLeft], [3, 2])
+
+  await patch({ people: [...readAll().people, late], prizes: [one('A', 4)] })
+  let fresh = relayView()
+  assert.ok(fresh.version > state.version, '有變化：通知各裝置')
+  assert.deepEqual([fresh.session.peopleLeft, fresh.session.giftsLeft, fresh.session.upcoming.at(-1).id], [4, 4, 'L1'])
+
+  await patch({ people: readAll().people })
+  await patch({ settings: { batch: 3 } })
+  assert.equal(relayView().version, fresh.version, '沒有變化：不必通知')
+
+  // 抽獎品滾動中改了名單：版本號不能變，否則時間到自動停止的那一下會對不上
+  state = await post({ action: 'press', expect: fresh.version })
+  state = await post({ action: 'press', expect: state.version })
+  assert.equal(state.session.step, 'rolling-gift')
+  await patch({ people: [...readAll().people, { id: 'L2', name: '更晚到的人', dept: '部' }] })
+  assert.equal(relayView().version, state.version)
+  state = await post({ action: 'press', expect: state.version })
+  assert.deepEqual([state.status, state.session.step, state.session.peopleLeft], [200, 'result', 4])
+})
+
+test('API：匯入備份或恢復初始狀態時，用 reset 清掉所有場次（進行中與收起來的）', async () => {
+  setup({ people: crew(4), prizes: [one('A', 4)] })
+  const { settings } = readAll()
+  writeSections({ settings: { flow: { ...settings.flow, activeStepId: null, slideIndex: 0, steps: [{ id: 'r1', kind: 'relay', title: '加碼', slideAssetIds: [], prizeId: null, relay: { order: 'list', zone: null, prizeIds: ['A'] } }] } } })
+  try {
+    relayAction({ action: 'enter', stepId: 'r1', expect: relayView().version })
+    press(); press(); press()
+    act('pause')
+    act('start', { order: 'relay', zone: null, prizeIds: ['A'] })
+    assert.deepEqual([Boolean(relayView().session), relayView().sessions.length], [true, 2])
+
+    const res = await fetch(`${base}/api/relay`, { method: 'POST', body: JSON.stringify({ action: 'reset' }) })
+    const state = await res.json()
+    assert.deepEqual([res.status, state.session, state.sessions], [200, null, []])
+    assert.equal(readAll().records.length, 1, '中獎記錄不受影響')
+  } finally {
+    writeSections({ settings: { flow: settings.flow } })
+  }
+})
+
+
+const relayStep = (order, prizeIds) => ({ id: 'r1', kind: 'relay', title: '加碼', slideAssetIds: [], prizeId: null, relay: { order, zone: null, prizeIds } })
+/** 在流程裡放一個接力環節再執行，結束後還原流程 */
+async function withRelayStep(order, prizeIds, run) {
+  const { settings } = readAll()
+  writeSections({ settings: { flow: { ...settings.flow, activeStepId: null, slideIndex: 0, steps: [relayStep(order, prizeIds)] } } })
+  try {
+    await run(() => relayAction({ action: 'enter', stepId: 'r1', expect: relayView().version }))
+  } finally {
+    writeSections({ settings: { flow: settings.flow } })
+  }
+}
+
+test('台上有人時提早結束：他排回最前面，收起來的人數是對的；接著抽時從他開始', async () => {
+  setup({ people: crew(4), prizes: [one('A', 3)] })
+  await withRelayStep('list', ['A'], (enter) => {
+    enter()
+    press(); press(); press() // E0 中獎
+    assert.equal(press().current.id, 'E1', 'E1 上台，還沒抽')
+    act('end')
+    const [ended] = relayView().sessions
+    assert.deepEqual([ended.step, ended.peopleLeft, ended.giftsLeft], ['finished', 3, 2], '不必另外重算就是對的')
+    enter()
+    assert.deepEqual(act('continue').session.upcoming.map((p) => p.id), ['E1', 'E2', 'E3'])
+    playAll()
+    assert.deepEqual(winners(), ['E0', 'E1', 'E2'], '只剩 2 份：原本輪到的 E1 拿得到')
+  })
+})
+
+test('別場把人或獎品抽走了：收起來的場次人數跟著更新，不會顯示還能接著抽', async () => {
+  setup({ people: crew(4), prizes: [one('A', 3)] })
+  await withRelayStep('list', ['A'], (enter) => {
+    enter()
+    press(); press(); press()
+    act('end')
+    assert.deepEqual([relayView().sessions[0].peopleLeft, relayView().sessions[0].giftsLeft], [3, 2])
+    act('start', { order: 'relay', zone: null, prizeIds: ['A'] }) // 臨時加一場，把剩下 2 份抽完
+    playAll()
+    const shelved = relayView().sessions.find((s) => s.stepId === 'r1')
+    assert.deepEqual([shelved.peopleLeft, shelved.giftsLeft], [0, 0])
+  })
+})
+
+test('作廢一般抽獎的記錄而多出獎品：抽完的接力場次知道又可以接著抽', async () => {
+  const people = crew(4)
+  setup({ people, prizes: [one('A', 2)], records: [{ id: 'g1', person: people[0], prizeId: 'A', prizeName: 'A', gift: 'A禮', round: 'g', time: '2026-01-01T12:00:00.000Z' }] })
+  act('start', { order: 'relay', zone: null, prizeIds: ['A'] })
+  playAll()
+  let s = relayView().session
+  assert.deepEqual([s.step, s.peopleLeft, s.giftsLeft], ['finished', 0, 0])
+  const res = await fetch(`${base}/api/records/void`, { method: 'POST', body: JSON.stringify({ ids: ['g1'] }) })
+  assert.equal(res.status, 200)
+  s = relayView().session
+  assert.deepEqual([s.step, s.peopleLeft, s.giftsLeft], ['finished', 3, 1], '還沒重新開啟，但人數與獎品數已更新')
+  assert.equal(act('continue').session.step, 'person')
+})
+
+test('API：只有收起來的場次時改了抽獎規則（每人可中次數），人數也跟著更新', async () => {
+  const people = crew(3)
+  setup({ people, prizes: [one('A', 5), one('B', 1)], records: [{ id: 'g1', person: people[0], prizeId: 'B', prizeName: 'B', gift: 'B禮', round: 'g', time: '2026-01-01T12:00:00.000Z' }] })
+  await withRelayStep('list', ['A'], async (enter) => {
+    enter()
+    playAll() // E1、E2 抽完；E0 已在別處中獎，不在這一場
+    act('end')
+    const before = relayView()
+    assert.deepEqual([before.session, before.sessions[0].peopleLeft, before.sessions[0].giftsLeft], [null, 0, 3])
+    const { settings } = readAll()
+    await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ settings: { draw: { ...settings.draw, maxWinsPerPerson: 2 } } }) })
+    const after = relayView()
+    assert.ok(after.version > before.version)
+    assert.equal(after.sessions[0].peopleLeft, 1, 'E0 現在可以再中一次')
+  })
+})
+
+test('API：只問上傳的檔案在不在，不傳回內容', async () => {
+  const saved = await (await fetch(`${base}/api/assets?name=bg.png`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.from('PNG-DATA') })).json()
+  const has = await fetch(`${base}/api/assets/${saved.id}`, { method: 'HEAD' })
+  assert.deepEqual([has.status, (await has.arrayBuffer()).byteLength], [200, 0])
+  for (const id of ['00000000-0000-0000-0000-000000000000.png', '..', '.', 'people.json']) {
+    assert.equal((await fetch(`${base}/api/assets/${encodeURIComponent(id)}`, { method: 'HEAD' })).status, 404, id)
+  }
+  await fetch(`${base}/api/assets/${saved.id}`, { method: 'DELETE' })
+  assert.equal((await fetch(`${base}/api/assets/${saved.id}`, { method: 'HEAD' })).status, 404)
+})
+
+test('API：存檔內容不是物件時照樣回應，不會在回應之後出錯', async () => {
+  const res = await fetch(`${base}/api/state`, { method: 'PATCH', body: '5' })
+  assert.ok(res.status === 200 || res.status === 400)
+  assert.equal((await fetch(`${base}/api/health`)).status, 200)
+})
+
+
+test('缺席被跳過的人後來在別處中了獎：放不回來並說明原因，仍留在跳過名單；抽完的場次也不會被重新打開', () => {
+  setup({ people: crew(3), prizes: [one('A', 3), one('B', 1)] })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  assert.equal(press().current.id, 'E0')
+  act('skip') // E0 不在場
+  const { people } = readAll()
+  writeSections({ appendRecords: [{ id: 'x', person: people[0], prizeId: 'B', prizeName: 'B', gift: 'B', round: 'x', time: '' }] })
+  assert.throws(() => act('recall', { personId: 'E0' }), /員工0.*沒有資格/)
+  assert.deepEqual(relayView().session.skipped.map((s) => s.id), ['E0'])
+
+  playAll()
+  assert.throws(() => act('recall', { personId: 'E0' }), /員工0.*沒有資格/)
+  assert.equal(relayView().session.step, 'finished')
+  assert.deepEqual(relayView().session.skipped.map((s) => s.id), ['E0'], '還在跳過名單上，資格恢復後仍可放回')
+})
+
+test('缺席被跳過的人回來時獎品已經抽完：放不回來，場次維持已抽完', () => {
+  setup({ people: crew(3), prizes: [one('A', 2)] })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  press()
+  act('skip') // E0 不在場
+  playAll()
+  assert.deepEqual(winners(), ['E1', 'E2'])
+  assert.throws(() => act('recall', { personId: 'E0' }), /員工0.*沒有資格/)
+  assert.equal(relayView().session.step, 'finished')
+  assert.deepEqual(relayView().session.skipped.map((s) => s.id), ['E0'])
+})
+
+
+test('API：改了姓名、部門或獎項名稱之後，接力畫面上已抽出的人、台上的人、跳過的人都顯示新的內容', async () => {
+  setup({ people: crew(4), prizes: [one('A', 3)] })
+  const patch = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
+  act('start', { order: 'list', zone: null, prizeIds: ['A'] })
+  press() // 員工0 上台
+  press()
+  assert.equal(press().step, 'result')
+  press() // 員工1 上台
+  let s = act('skip').session // 員工1 不在場，換員工2
+  assert.deepEqual([s.history[0].person.name, s.history[0].prizeName, s.skipped[0].name, s.current.name], ['員工0', 'A', '員工1', '員工2'])
+  const before = relayView().version
+
+  const renamed = readAll().people.map((p) => ({ ...p, name: p.name.replace('員工', '同仁'), dept: '新部門' }))
+  await patch({ people: renamed, prizes: [{ ...one('A', 3), name: '特等獎' }] })
+  const fresh = relayView()
+  assert.ok(fresh.version > before, '畫面上的名字變了：通知各裝置')
+  s = fresh.session
+  assert.deepEqual(s.history[0], { person: { id: 'E0', name: '同仁0', dept: '新部門' }, prizeId: 'A', prizeName: '特等獎', gift: 'A禮' })
+  assert.deepEqual(s.skipped, [{ id: 'E1', name: '同仁1', dept: '新部門', reason: 'absent' }])
+  assert.deepEqual(s.current, { id: 'E2', name: '同仁2', dept: '新部門' })
+  assert.deepEqual(fresh.sessions[0].current, s.current, '場次清單上輪到的人也是新的名字')
+  assert.equal(readAll().records[0].person.name, '員工0', '中獎記錄檔保留抽出當下的內容')
+
+  await patch({ people: readAll().people })
+  assert.equal(relayView().version, fresh.version, '名字沒變：不必通知')
+
+  // 已經不在名單上的人、已經刪掉的獎項：保留原本顯示的內容
+  await patch({ people: readAll().people.filter((p) => p.id !== 'E0'), prizes: [] })
+  s = relayView().session
+  assert.deepEqual([s.history[0].person.name, s.history[0].prizeName], ['同仁0', '特等獎'])
+})

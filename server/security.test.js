@@ -99,3 +99,10 @@ test('軟體更新預設停用且不連外', async () => {
     globalThis.fetch = originalFetch
   }
 })
+
+test('判斷是不是本機連線：連線已中斷、讀不到位址時不能當成本機', async () => {
+  const { isLoopbackAddress } = await import('./remote.js')
+  for (const address of [undefined, null, '']) assert.equal(isLoopbackAddress(address), false, String(address))
+  for (const address of ['127.0.0.1', '::1', '::ffff:127.0.0.1', '127.0.0.5']) assert.equal(isLoopbackAddress(address), true, address)
+  for (const address of ['192.168.1.20', '::ffff:192.168.1.20', '10.0.0.1']) assert.equal(isLoopbackAddress(address), false, address)
+})

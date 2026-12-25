@@ -7,7 +7,9 @@ import { useDrawItems, usePool, useCurrentPrize, useEffectiveBatch, useUsedCount
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { useBgm } from '../hooks/useBgm'
 import { reloadFromSource, useStorage } from '../lib/persist'
-import { activeFlowStep, startIndexOf, stepOfPrize } from '../lib/flow'
+import { activeFlowStep, startIndexOf, stepOfPrize, stepTitle } from '../lib/flow'
+import { isUnassignedDraw } from '../lib/flowAdvance'
+import { useFlowAdvance } from '../hooks/useFlowAdvance'
 import { cueFlowStep, prepareDraw } from '../lib/flowCue'
 import { eventsUrl, setDisplayTarget } from '../lib/api'
 import { backgroundStyle } from '../lib/theme'
@@ -83,8 +85,10 @@ export default function StagePage() {
   const storageMode = useStorage((s) => s.mode)
   const flowStep = activeFlowStep(flow)
   const items = useDrawItems()
+  /** 抽獎環節還沒選獎項：沒有東西可抽，不能拿上一個獎項來抽 */
+  const unassigned = isUnassignedDraw(flowStep)
   /** 流程還沒開始，或剛離開某個環節：不預告任何獎項，等主持人推進流程 */
-  const standby = phase === 'idle' && flowStep?.kind !== 'lottery' && !!stepOfPrize(flow, selectedPrizeId)
+  const standby = phase === 'idle' && (unassigned || (flowStep?.kind !== 'lottery' && !!stepOfPrize(flow, selectedPrizeId)))
 
   useEffect(() => init('stage'), [init])
   useRelaySync()
@@ -249,6 +253,14 @@ export default function StagePage() {
     return '本輪名額已用盡'
   }, [canDraw, usedCounts, prize, pool.length])
 
+  /**
+   * 推進流程要去哪一步：在流程中是下一步；還沒進流程（例如程式剛重開）時照抽獎進度接續。flowTarget 為 null 代表流程已經結束。
+   * inFlow：目前環節是不是流程裡的一步（直接播放素材庫的 PPT 時不是）；resuming：從中途接續，不是從第一步開始
+   */
+  const { target: flowTarget, inFlow, resuming } = useFlowAdvance()
+  /** 這個抽獎環節已經抽不了（抽完、沒有人可抽）：按鈕改成前往下一環節，不必回管理端切換 */
+  const moveOn = phase !== 'rolling' && !canDraw && flowStep?.kind === 'lottery' && flowStep.prizeId === prize.id && !!flowTarget
+
   const preparingDraw = useRef(false)
   const handleDraw = useCallback(async () => {
     unlockAudio()
@@ -257,17 +269,15 @@ export default function StagePage() {
       stopDraw()
       return
     }
-    if (!canDraw) {
+    if (!canDraw && !moveOn) {
       toast(`${blockReason} · 可在管理端調大名額或切換獎項`)
       return
     }
     if (preparingDraw.current) return
     preparingDraw.current = true
     try {
-      if (standby) {
-        const { steps, activeStepId } = useStore.getState().flow
-        const next = steps[steps.findIndex((s) => s.id === activeStepId) + 1]
-        if (next) await cueFlowStep(next.id, startIndexOf(next))
+      if (standby || moveOn) {
+        if (flowTarget) await cueFlowStep(flowTarget.id, startIndexOf(flowTarget))
         else toast('流程已經結束')
         return
       }
@@ -279,7 +289,7 @@ export default function StagePage() {
     } catch (error) {
       toast(error instanceof Error ? error.message : '無法切換到抽獎大螢幕')
     } finally { preparingDraw.current = false }
-  }, [phase, standby, stopReady, canDraw, blockReason, startDraw, stopDraw, storageMode])
+  }, [phase, standby, moveOn, flowTarget, stopReady, canDraw, blockReason, startDraw, stopDraw, storageMode])
 
   /** ↑ / ↓ 依流程順序切換抽獎環節（跳過 PPT 與過場） */
   const stepPrize = useCallback((delta: -1 | 1) => {
@@ -361,6 +371,7 @@ export default function StagePage() {
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) {
+          // 抽完最後一輪：第一下先收起得主名單，再按一下才前往下一環節
           if (showcaseOpen && !canDraw) {
             closeShowcase()
           } else {
@@ -421,12 +432,18 @@ export default function StagePage() {
           ? '按空格鍵或點選停止，揭曉幸運名單'
           : '幸運正在匯聚，請稍候…'
       : reviewingWinners
-        ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · 可切換其他獎項繼續抽獎`
-        : !canDraw
-          ? `${blockReason} · 可在管理端調大名額或切換獎項`
-          : phase === 'done'
-            ? '這一刻，幸運屬於你'
-            : '虛位以待，準備好迎接屬於你的高光時刻'
+        ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · ${moveOn ? '按空格鍵或點選，進入下一環節' : '可切換其他獎項繼續抽獎'}`
+        : moveOn
+          ? `${blockReason} · 按空格鍵或點選，進入下一環節`
+          : !canDraw
+            ? `${blockReason} · 可在管理端調大名額或切換獎項`
+            : unassigned
+              ? '這個環節還沒選擇獎項 · 請到管理端的「流程編排」設定，或直接進入下一環節'
+              : standby && resuming && flowTarget
+                ? `上次進行到這裡：第 ${flow.steps.indexOf(flowTarget) + 1} 步「${stepTitle(flowTarget, prizes)}」`
+                : phase === 'done'
+                  ? '這一刻，幸運屬於你'
+                  : '虛位以待，準備好迎接屬於你的高光時刻'
 
   const needGesture = bgm.blocked
 
@@ -945,7 +962,7 @@ export default function StagePage() {
               type="button"
               className={`draw-button${phase === 'rolling' ? ' is-rolling' : ''}`}
               onClick={handleDraw}
-              disabled={(phase === 'rolling' && !stopReady) || (phase !== 'rolling' && !canDraw)}
+              disabled={(phase === 'rolling' && !stopReady) || (phase !== 'rolling' && !canDraw && !moveOn)}
             >
               {phase === 'rolling'
                 ? stopReady
@@ -953,10 +970,12 @@ export default function StagePage() {
                     ? `停止 · ${autoStopLeft || 1} 秒後自動揭曉`
                     : '停止 · 揭曉幸運'
                   : '幸運匯聚中…'
+                : moveOn
+                  ? '下一環節 →'
                 : !canDraw
                   ? blockReason
                   : standby
-                    ? flowStep ? '下一環節 →' : '開始流程 →'
+                    ? !flowTarget ? '流程已結束' : inFlow || flowStep ? '下一環節 →' : resuming ? '接續流程 →' : '開始流程 →'
                   : phase === 'done'
                     ? '✦ 繼續抽獎'
                     : '✦ 開始抽獎'}

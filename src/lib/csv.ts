@@ -51,6 +51,8 @@ export type ImportOptions = {
   replaceZones?: boolean
   /** 這份名單有哪些欄位；沒勾選的欄位不讀（表頭裡有也一樣）。預設工號與部門都有 */
   fields?: RosterFields
+  /** 已經有的分區（分區清單、獎項限定的分區）。檔案裡的分區只差大小寫或全半形時，併到這裡的寫法 */
+  knownZones?: readonly string[]
 }
 
 export type RosterFields = { id: boolean; dept: boolean }
@@ -142,6 +144,16 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
   }
   for (const person of existing) register({ person, zones: new Set(zonesOf(person)), isNew: false, replaced: false })
 
+  // 「VIP」「vip」「ＶＩＰ」是同一個分區：用已經有的寫法，沒有就用檔案裡第一次出現的寫法
+  const spelling = new Map<string, string>()
+  const sameZone = (zone: string) => {
+    const key = nameKey(zone)
+    if (!spelling.has(key)) spelling.set(key, zone)
+    return spelling.get(key)!
+  }
+  for (const zone of options.knownZones ?? []) if (zone) sameZone(zone)
+  for (const person of existing) zonesOf(person).forEach(sameZone)
+
   const plain: ColumnMap = { name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 }
   const targetZone = normalizeZone(options.zone)
   const conflicts: string[] = []
@@ -173,7 +185,7 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
     // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
     if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
 
-    const rowZones = header && header.zone >= 0 ? parseZones(fields[header.zone] ?? '') : []
+    const rowZones = header && header.zone >= 0 ? [...new Set(parseZones(fields[header.zone] ?? '').map(sameZone))] : []
     if (targetZone && !rowZones.includes(targetZone)) rowZones.push(targetZone)
 
     let entry: Entry | undefined
@@ -247,22 +259,57 @@ export function peopleToCsv(people: readonly Person[], roster?: Partial<Pick<Ros
   ])
 }
 
-export function recordsToCsv(records: readonly WinRecord[], roster?: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>): string {
+/**
+ * 每一筆記錄在匯出檔裡的輪次。記錄裡存的是內部編號，匯出要寫成看得懂的：
+ * 一般抽獎是「第 N 輪」，接力抽獎是那一場的「接力第 N 位」。作廢的記錄照當時的先後一起排，輪次才不會因為作廢而變動。
+ */
+function roundLabels(all: readonly WinRecord[]): Map<string, string> {
+  const timeOf = (r: WinRecord) => {
+    const at = new Date(r.time).getTime()
+    return Number.isFinite(at) ? at : 0
+  }
+  const inOrder = all.map((record, index) => ({ record, index })).sort((a, b) => timeOf(a.record) - timeOf(b.record) || a.index - b.index)
+  const rounds = new Map<string, number>()
+  const turns = new Map<string, number>()
+  const labels = new Map<string, string>()
+  for (const { record } of inOrder) {
+    if (record.relayId) {
+      const turn = (turns.get(record.relayId) ?? 0) + 1
+      turns.set(record.relayId, turn)
+      labels.set(record.id, `接力第 ${turn} 位`)
+    } else {
+      if (!rounds.has(record.round)) rounds.set(record.round, rounds.size + 1)
+      labels.set(record.id, `第 ${rounds.get(record.round)} 輪`)
+    }
+  }
+  return labels
+}
+
+/** 中獎名單。有作廢的記錄時多一欄備註，並把作廢的列在最後：發獎照前面有效的得主即可 */
+export function recordsToCsv(
+  records: readonly WinRecord[],
+  roster?: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>,
+  voided: readonly WinRecord[] = [],
+): string {
   const use = fieldsOf(roster)
   const pick = (dept: string, id: string) => [...(use.dept ? [dept] : []), ...(use.id ? [id] : [])]
-  const rows: (string | number)[][] = [
-    ['姓名', ...pick('部門', '工號'), '獎項', '獎品', '輪次', '中獎時間', '場次'],
-    ...records.map((r) => [
-      r.person.name,
-      ...pick(r.person.dept, r.person.id),
-      r.prizeName,
-      r.gift,
-      r.round,
-      new Date(r.time).toLocaleString('zh-TW'),
-      r.relayTitle ?? '一般抽獎',
-    ]),
+  const note = (text: string) => (voided.length ? [text] : [])
+  const rounds = roundLabels([...records, ...voided])
+  const row = (r: WinRecord, mark: string) => [
+    r.person.name,
+    ...pick(r.person.dept, r.person.id),
+    r.prizeName,
+    r.gift,
+    rounds.get(r.id) ?? '',
+    new Date(r.time).toLocaleString('zh-TW'),
+    r.relayTitle ?? '一般抽獎',
+    ...note(mark),
   ]
-  return toCsv(rows)
+  return toCsv([
+    ['姓名', ...pick('部門', '工號'), '獎項', '獎品', '輪次', '中獎時間', '場次', ...note('備註')],
+    ...records.map((r) => row(r, '')),
+    ...voided.map((r) => row(r, '已作廢')),
+  ])
 }
 
 /** 把 CSV 內容存成檔案（由瀏覽器下載） */

@@ -2,13 +2,18 @@ import { useMemo, useState } from 'react'
 import { useStore, winnerIds } from '../store/useStore'
 import { peopleToCsv, saveCsv } from '../lib/csv'
 import { activeZoneFilter, editZones, inZone, listZones, suspectedDuplicates, zoneLabel, type ZoneEdit } from '../lib/zones'
+import { isSamplePerson, removableSamples } from '../lib/sampleRoster'
+import { addDemoPeople, removeListedPeople, removeOnePerson, type PageTools } from '../lib/peopleActions'
 import { toast, toastError } from '../components/Toast'
-import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ConfirmDialog, askConfirm } from '../components/ConfirmDialog'
 import { Section } from './ui'
 import { RosterSetupCard } from './RosterSetupCard'
 import { useZoneRenamed } from './zoneRenamed'
 import { PeopleImportCard } from './PeopleImportCard'
 import { PersonAddCard } from './PersonAddCard'
+import { PersonEditDialog } from './PersonEditDialog'
+
+const PAGE: PageTools = { ask: askConfirm, info: toast, error: toastError }
 
 const ZONE_EDIT_LABELS: Record<ZoneEdit, string> = { add: '加入分區', only: '改成只屬於', remove: '移出分區' }
 
@@ -22,6 +27,7 @@ export function PeopleSection() {
   const roster = useStore((s) => s.roster)
   const setPeopleZones = useStore((s) => s.setPeopleZones)
   const removePerson = useStore((s) => s.removePerson)
+  const removePeople = useStore((s) => s.removePeople)
   const clearPending = useStore((s) => s.clearPending)
   const loadDemo = useStore((s) => s.loadDemo)
 
@@ -33,6 +39,8 @@ export function PeopleSection() {
   const [askZone, setAskZone] = useState(false)
   const [zoneEdit, setZoneEdit] = useState<ZoneEdit>('add')
   const [onlySuspects, setOnlySuspects] = useState(false)
+  /** 正在修改資料的人（工號） */
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   // 分區改名後篩選與批次變更選的分區跟著換，不會悄悄變回「全部」而套用到整份名單
   useZoneRenamed((from, to) => {
@@ -41,6 +49,9 @@ export function PeopleSection() {
   })
 
   const winners = useMemo(() => winnerIds(records), [records])
+  /** 示範資料：可以直接移除的，以及已經有中獎記錄、要先作廢才能移除的人數 */
+  const samples = useMemo(() => removableSamples(people, records), [people, records])
+  const sampleWinners = useMemo(() => people.filter(isSamplePerson).length - samples.length, [people, samples])
 
   const suspects = useMemo(() => suspectedDuplicates(people, roster.hasDept), [people, roster.hasDept])
   const showSuspects = onlySuspects && suspects.size > 0
@@ -63,12 +74,45 @@ export function PeopleSection() {
   }, [people, query, activeFilter, showSuspects, suspects, roster.hasDept, roster.hasId])
 
   const canEditZone = filtered.length > 0 && (targetZone !== '' || zoneEdit === 'only')
+  const narrowed = Boolean(query.trim()) || activeFilter !== null || showSuspects
+  const removable = useMemo(() => filtered.filter((p) => !winners.has(p.id)), [filtered, winners])
+  // 別的視窗可能已經把他移除：對話框只在人還在名單上時顯示
+  const editing = editingId === null ? undefined : people.find((p) => p.id === editingId)
+
+  // 這幾個按鈕的確認與擋下的規則在 lib/peopleActions（有自動化測試）
+  const addDemo = () => addDemoPeople(people.length, () => loadDemo(false), PAGE)
+  const removeOne = (p: (typeof people)[number]) => removeOnePerson(p, { roster, won: winners.has(p.id), remove: removePerson }, PAGE)
+  const removeListed = () => removeListedPeople(filtered, winners, removePeople, PAGE)
   const searchFields = ['姓名', roster.hasDept && '部門', roster.hasId && '工號'].filter(Boolean).join(' / ')
   const columnCount = 4 + (roster.hasId ? 1 : 0) + (roster.hasDept ? 1 : 0)
   const sameAs = roster.hasDept ? '姓名與部門相同' : '姓名相同'
 
   return (
     <>
+      {samples.length + sampleWinners > 0 && (
+        <div className="notice" role="status">
+          <span>✦</span>
+          <div>
+            <strong>名單裡有 {samples.length + sampleWinners} 位示範資料。</strong>
+            它們只是讓你試用，正式抽獎前請移除，否則會被抽到；在下方匯入正式名單時也可以一併移除。
+            {samples.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                style={{ marginLeft: 8 }}
+                onClick={() => toast(`已移除 ${removePeople(samples.map((p) => p.id))} 位示範資料`)}
+              >
+                移除 {samples.length} 位示範資料
+              </button>
+            )}
+            {sampleWinners > 0 && (
+              <div className="gift-warn">
+                其中 {sampleWinners} 位已有中獎記錄，要先到「中獎記錄」作廢或清空，才能移除。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       <RosterSetupCard />
       <PeopleImportCard />
       <PersonAddCard />
@@ -81,10 +125,7 @@ export function PeopleSection() {
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              onClick={() => {
-                loadDemo(false)
-                toast('已追加 300 位示範資料')
-              }}
+              onClick={() => void addDemo()}
             >
               ✦ 載入示範名單
             </button>
@@ -129,8 +170,13 @@ export function PeopleSection() {
             </select>
           )}
           <span style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>
-            {query || activeFilter !== null || showSuspects ? `符合 ${filtered.length} 條` : `共 ${people.length} 條`}
+            {narrowed ? `符合 ${filtered.length} 條` : `共 ${people.length} 條`}
           </span>
+          {narrowed && removable.length > 0 && (
+            <button type="button" className="btn btn-danger btn-sm" onClick={() => void removeListed()}>
+              移除下方 {removable.length} 人
+            </button>
+          )}
         </div>
 
         {suspects.size > 0 && (
@@ -188,7 +234,7 @@ export function PeopleSection() {
                 {roster.hasDept && <th>部門</th>}
                 <th>分區{namedZones.length > 1 && <small className="th-note">可複選</small>}</th>
                 <th>狀態</th>
-                <th style={{ width: 90 }} />
+                <th style={{ width: 130 }} />
               </tr>
             </thead>
             <tbody>
@@ -232,15 +278,11 @@ export function PeopleSection() {
                         {won ? '已中獎' : '待抽獎'}
                       </span>
                     </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => {
-                          const res = removePerson(p.id)
-                          if (!res.ok) toastError(res.reason ?? '移除失敗')
-                        }}
-                      >
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button type="button" className="btn btn-ghost btn-sm" aria-label={`修改 ${p.name} 的資料`} onClick={() => setEditingId(p.id)}>
+                        修改
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" aria-label={`移除 ${p.name}`} onClick={() => void removeOne(p)}>
                         移除
                       </button>
                     </td>
@@ -256,6 +298,10 @@ export function PeopleSection() {
           </p>
         )}
       </Section>
+
+      {editing && (
+        <PersonEditDialog key={editing.id} person={editing} hasWon={winners.has(editing.id)} onClose={() => setEditingId(null)} />
+      )}
 
       <ConfirmDialog
         open={askZone}

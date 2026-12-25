@@ -55,6 +55,21 @@ function candidates(data, session, gifts = giftPool(data, session.prizeIds)) {
   )
 }
 
+/** 正在台上（等他抽，或正在抽獎品）的人：還符合資格，但不算在等待的隊伍裡 */
+const onStage = (session) => (session.step === 'gift' || session.step === 'rolling-gift' ? session.current?.id : undefined)
+
+/**
+ * 排好順序的場次：把現在符合資格、卻不在隊伍裡的人排到最後。
+ * 排好之後才加進名單的人、名單重新匯入後換了編號的人、別處的中獎記錄作廢後又有資格的人，都是這樣補進來。
+ * @param ready 目前符合資格的人（candidates 的結果）
+ */
+function syncQueue(session, ready) {
+  if (!session.ordered) return
+  const queued = new Set(session.queue)
+  const stage = onStage(session)
+  session.queue.push(...ready.filter((p) => p.id !== stage && !queued.has(p.id)).map((p) => p.id))
+}
+
 const pick = (list) => list[randomInt(list.length)]
 
 function shuffled(list) {
@@ -93,10 +108,29 @@ function view({ version, session, saved }) {
   return { version, sessions, session: { ...rest, upcoming, history: history.slice(-VIEW_LIMIT), done: history.length } }
 }
 
-/** 重算還剩多少人、多少獎品，以及接下來的順序 */
+/**
+ * 畫面上的姓名、部門與獎項名稱跟著現在的名單與獎項設定：改名、修正錯字之後不必重抽。
+ * 已經不在名單上的人、已經刪掉的獎項保留原本顯示的內容；抽到的獎品（gift）是當下的結果，不改。
+ */
+function relabel(session, data) {
+  const people = new Map(data.people.map((p) => [p.id, p]))
+  const prizeNames = new Map(data.prizes.map((p) => [p.id, p.name]))
+  const now = (person) => {
+    const listed = people.get(person.id)
+    return listed ? { ...person, name: listed.name, dept: listed.dept } : person
+  }
+  session.history = session.history.map((h) => ({ ...h, person: now(h.person), prizeName: prizeNames.get(h.prizeId) ?? h.prizeName }))
+  session.skipped = session.skipped.map(now)
+  if (session.current) session.current = now(session.current)
+}
+
+/** 重算還剩多少人、多少獎品，以及接下來的順序；畫面上的名字一併換成現在的 */
 function recount(session, data) {
+  relabel(session, data)
   const gifts = giftPool(data, session.prizeIds)
-  const waiting = candidates(data, session, gifts).filter((p) => p.id !== session.current?.id)
+  const ready = candidates(data, session, gifts)
+  syncQueue(session, ready)
+  const waiting = ready.filter((p) => p.id !== session.current?.id)
   if (session.order === 'relay' || !session.ordered) {
     session.peopleLeft = waiting.length
     session.upcoming = []
@@ -112,6 +146,8 @@ function recount(session, data) {
 
 function save(session, data, saved = load().saved) {
   if (session) recount(session, data)
+  // 收起來的場次也一起重算：這一場抽走的人和獎品，別場就不能再算進去
+  if (data) for (const s of saved) recount(s, data)
   const next = { version: Math.max(load().version + 1, Date.now()), session, saved }
   writeJson(FILE, next)
   const payload = view(next)
@@ -145,7 +181,9 @@ function call(session, person) {
 
 /** 照已排好的順序叫下一位；輪到時已不符資格（被移出名單、別處中獎、沒有可抽的獎品）就略過並留下紀錄 */
 function callNext(session, data) {
-  const ready = new Map(candidates(data, session).map((p) => [p.id, p]))
+  const list = candidates(data, session)
+  syncQueue(session, list)
+  const ready = new Map(list.map((p) => [p.id, p]))
   while (ready.size && session.queue.length) {
     const id = session.queue.shift()
     if (ready.has(id)) return call(session, ready.get(id))
@@ -345,6 +383,71 @@ function renameZone({ session, saved }, input) {
   return using.length > 0
 }
 
+/** 各裝置畫面上會用到的數字與順序 */
+const footprint = (s) => JSON.stringify([s.peopleLeft, s.giftsLeft, s.upcoming, s.queue, s.current, s.skipped, s.history])
+
+/** 有沒有場次正在滾動（抽人或抽獎品）；這時不能改動中獎記錄 */
+export const relayRolling = () => Boolean(load().session?.step.startsWith('rolling'))
+
+/** 這一場接下來還有沒有人可以上台 */
+function hasNext(session, data) {
+  const ready = candidates(data, session)
+  if (!session.ordered) return ready.length > 0
+  syncQueue(session, ready)
+  const ids = new Set(ready.map((p) => p.id))
+  return session.queue.some((id) => ids.has(id))
+}
+
+/** 抽完（或提早結束）的場次重新開啟，等下一位上台 */
+function reopen(session) {
+  session.step = session.ordered ? 'order' : 'person'
+  session.current = null
+  session.roll = []
+}
+
+/**
+ * 中獎記錄作廢之後（見 void.js），場次的進度跟著改：那幾筆從本場得主拿掉，獎品回到可抽的清單；
+ * 人還在名單上就能再上台，排好順序的場次排到最後。畫面正顯示的得主被作廢時，回到等下一位上台。
+ * reopen：已抽完的場次因此又有人可以抽時重新開啟，讓下一位接著抽。
+ * @param records 剛作廢的記錄
+ * @param data    作廢之後的資料
+ */
+export function relayVoided(records, data, { reopen: again = false } = {}) {
+  const { session, saved } = load()
+  const all = [...saved, ...(session ? [session] : [])]
+  const freed = new Set(records.map((r) => r.person.id))
+  // 一般抽獎的記錄作廢也會讓場次多出人或獎品，所以比的是整個場次看起來有沒有變
+  const look = (s) => JSON.stringify([s.step, s.current?.id, s.history.length, s.skipped.length, footprint(s)])
+  const before = all.map(look)
+  for (const s of all) {
+    const gone = new Set(records.filter((r) => r.relayId === s.id).map((r) => r.person.id))
+    // 先前輪到時因為「已在別處中獎」被略過的人：那筆記錄作廢後回到這一場，輪到時會再檢查一次資格
+    const back = new Set(s.skipped.filter((k) => k.reason === 'ineligible' && freed.has(k.id)).map((k) => k.id))
+    const showing = s.step === 'result' && gone.has(s.history.at(-1)?.person.id)
+    s.history = s.history.filter((h) => !gone.has(h.person.id))
+    s.skipped = s.skipped.filter((k) => !back.has(k.id))
+    if (showing || (again && s.step === 'finished' && hasNext(s, data))) reopen(s)
+    // 排好順序的場次：記錄作廢後又有資格的人在這裡排到最後（包含開場時因為已經中獎而沒排進去的人）
+    recount(s, data)
+  }
+  if (all.some((s, i) => look(s) !== before[i])) save(session, data, saved)
+}
+
+/**
+ * 名單、獎項、中獎記錄或抽獎規則在別處改了之後呼叫：重算各場還有多少人、多少獎品，有變化才通知各裝置。
+ * 抽完的場次因此知道又有得抽，畫面才會出現「接著抽」。
+ * 滾動中不更新：版本號一變，時間到自動停止的那一下就對不上；下一次按鍵本來就會重算。
+ */
+export function relayRefresh() {
+  const { session, saved } = load()
+  if ((!session && !saved.length) || session?.step.startsWith('rolling')) return
+  const data = readAll()
+  const all = [...saved, ...(session ? [session] : [])]
+  const before = all.map(footprint)
+  for (const s of all) recount(s, data)
+  if (all.some((s, i) => footprint(s) !== before[i])) save(session, data, saved)
+}
+
 let autoStop = null
 
 /** 沿用抽獎規則的「自動停止秒數」 */
@@ -396,12 +499,19 @@ export function relayAction(input) {
   } else if (action === 'end') {
     // 流程裡的場次留著顯示「已完成」；臨時場次直接收掉
     if (session?.stepId) {
+      // 正在台上還沒抽的人排回最前面：之後「接著抽」要從他開始，不是排到最後
+      const waiting = onStage(session)
+      if (waiting && session.ordered) session.queue.unshift(waiting)
       finish(session)
       saved = [...saved, session]
     }
     session = null
   } else if (action === 'rename-zone') {
     if (!renameZone(state, input)) return view(state)
+  } else if (action === 'reset') {
+    // 匯入備份、恢復初始狀態：場次是照原本的資料排的，全部清掉；中獎記錄不受影響
+    session = null
+    saved = []
   } else {
     if (!session) throw new RelayError('目前沒有進行中的接力抽獎', 409)
     if (action === 'press') {
@@ -412,12 +522,25 @@ export function relayAction(input) {
       nextTurn(session, data)
     } else if (action === 'recall') {
       // 跳過的人回來了：接力時重新可被抽到，排好順序時排到最後
-      const found = session.skipped.find((s) => s.id === input.personId && s.reason === 'absent')
+      const found = session.skipped.find((s) => s.id === input.personId)
       if (!found) throw new RelayError('找不到這位跳過的人')
       if (session.step.startsWith('rolling')) throw new RelayError('抽獎進行中，請先停止')
-      session.skipped = session.skipped.filter((s) => s !== found)
-      if (session.ordered && session.order !== 'relay') session.queue.push(found.id)
-      if (session.step === 'finished') session.step = session.ordered ? 'order' : 'person'
+      const rest = session.skipped.filter((s) => s !== found)
+      // 放回來的人要還有得抽。輪到時已無資格的，要等資格恢復（中獎記錄作廢、補了獎品、放寬中獎次數）；
+      // 缺席的人後來在別處中了獎、被移出名單或獎品已抽完時也一樣：放回來也輪不到，還會從跳過名單上消失
+      if (!candidates(data, { ...session, skipped: rest }).some((p) => p.id === found.id)) {
+        const still = found.reason === 'absent' ? '' : '還是'
+        throw new RelayError(`${found.name} 目前${still}沒有資格：已達中獎上限、已不在名單或分區裡，或沒有他可以抽的獎品`)
+      }
+      session.skipped = rest
+      if (session.ordered && session.order !== 'relay' && !session.queue.includes(found.id)) session.queue.push(found.id)
+      if (session.step === 'finished') reopen(session)
+    } else if (action === 'continue') {
+      // 抽完或提早結束之後又有得抽（補了獎品、加了人、作廢了記錄）：接著抽
+      if (isOpen(session)) throw new RelayError('這一場還沒抽完，直接繼續就可以')
+      if (!giftPool(data, session.prizeIds).some((g) => g.left > 0)) throw new RelayError('這一場的獎品已經抽完，補上獎品數量後才能接著抽')
+      if (!hasNext(session, data)) throw new RelayError('已經沒有符合資格、還沒上台的人')
+      reopen(session)
     } else {
       throw new RelayError('無效的操作')
     }

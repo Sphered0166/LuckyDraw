@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useStore } from '../store/useStore'
 import { useLive } from '../store/live'
 import {
+  canContinueRelay,
   defaultRelayConfig,
   isOpenRelay,
   ORDER_LABELS,
@@ -68,6 +69,13 @@ function OtherSessions({ activate }: { activate: (id: string) => Promise<void> }
   const send = useRelay((s) => s.send)
   const others = sessions.filter((s) => s.id !== session?.id)
   if (!others.length) return null
+  /** 回到那一場；抽完的場次回去之後重新開啟 */
+  const goOn = async (s: RelayOutline, inFlow: boolean) => {
+    if (inFlow) await activate(s.stepId!)
+    else await send('resume', { id: s.id })
+    const now = useRelay.getState().view.session
+    if (now?.id === s.id && !isOpenRelay(now)) await send('continue')
+  }
   return (
     <Section title="其他場次" sub="離開後會保留進度">
       <ul className="relay-sessions">
@@ -76,13 +84,13 @@ function OtherSessions({ activate }: { activate: (id: string) => Promise<void> }
           return (
             <li key={s.id}>
               <span><strong>{s.title}</strong> <small>{relayStatus(s, false)}{s.current && isOpenRelay(s) && ` · 輪到 ${s.current.name}`}</small></span>
-              {isOpenRelay(s) && (
+              {(isOpenRelay(s) || canContinueRelay(s)) && (
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
                   disabled={!inFlow && !!session}
-                  title={!inFlow && session ? '請先暫停或結束目前這場' : undefined}
-                  onClick={() => void (inFlow ? activate(s.stepId!) : send('resume', { id: s.id }))}
+                  title={!inFlow && session ? '請先暫停或結束目前這場' : !isOpenRelay(s) ? `還可上台 ${s.peopleLeft} 人、剩 ${s.giftsLeft} 份獎品` : undefined}
+                  onClick={() => void goOn(s, inFlow)}
                 >
                   接著抽
                 </button>
@@ -135,7 +143,14 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
         sub={`${ORDER_LABELS[session.order]} · ${session.zone === null ? '不分區' : zoneLabel(session.zone)}`}
         actions={
           finished ? (
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => void send('end')}>回到一般抽獎</button>
+            <>
+              {canContinueRelay(session) && (
+                <button type="button" className="btn btn-primary btn-sm" title="補了獎品、加了人或作廢了記錄之後，讓這一場接著抽" onClick={() => void send('continue')}>
+                  接著抽
+                </button>
+              )}
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => void send('end')}>回到一般抽獎</button>
+            </>
           ) : (
             <>
               <button type="button" className="btn btn-outline btn-sm" disabled={rolling} title="保留進度，先做別的" onClick={() => void send('pause')}>暫停</button>
@@ -155,6 +170,9 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
         <p className="gift-note">
           已抽出 <b>{session.done}</b> 人 · 還可上台 <b>{session.peopleLeft}</b> 人 · 剩餘獎品 <b>{session.giftsLeft}</b> 份
         </p>
+        {canContinueRelay(session) && (
+          <p className="gift-note">這一場已經結束，但還有人可以上台、也還有獎品，按「接著抽」會從下一位開始。</p>
+        )}
         {!finished && (
           <p className="gift-note">
             也可以在大螢幕按空白鍵，或用手機遙控的「接力」分頁操作；手機可切換成只有一顆按鈕的畫面，交給上台的人自己按。
@@ -171,12 +189,20 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
                   {p.name} · 放回
                 </button>
               ) : (
-                <span key={p.id} className="badge badge-plain" title="輪到時已中獎，或沒有可抽的獎品">{p.name} · 已無資格</span>
+                <button
+                  key={p.id}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="輪到時已中獎，或沒有可抽的獎品。資格恢復後（例如作廢了他的中獎記錄、補了獎品）點一下放回"
+                  onClick={() => void send('recall', { personId: p.id })}
+                >
+                  {p.name} · 已無資格
+                </button>
               ),
             )}
           </div>
           <p className="gift-note" style={{ marginTop: 10 }}>
-            放回後，{session.order === 'relay' ? '會重新有機會被抽到' : '會排到最後一位'}。
+            放回後，{session.order === 'relay' ? '會重新有機會被抽到' : '會排到最後一位'}。「已無資格」的人要等資格恢復才放得回來。
           </p>
         </Section>
       )}

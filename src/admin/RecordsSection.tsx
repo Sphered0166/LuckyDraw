@@ -2,13 +2,25 @@ import { useMemo, useState } from 'react'
 import { useStore, roundCount } from '../store/useStore'
 import { useLive } from '../store/live'
 import { recordsToCsv, saveCsv } from '../lib/csv'
-import { toast } from '../components/Toast'
+import { cueRedraw } from '../lib/redrawCue'
+import { roundMates } from '../lib/voidPlan'
+import { currentRecords } from '../lib/recordView'
+import { requestVoid } from '../lib/voidRequest'
+import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import type { WinRecord } from '../store/types'
 import { Section } from './ui'
+import { VoidRecordDialog, type VoidChoice } from './VoidRecordDialog'
+import { VoidedList } from './VoidedList'
 
 export function RecordsSection() {
-  const records = useStore((s) => s.records)
+  const savedRecords = useStore((s) => s.records)
+  const savedVoided = useStore((s) => s.voided)
   const prizes = useStore((s) => s.prizes)
+  const people = useStore((s) => s.people)
+  // 記錄存的是抽出當下的名稱：獎項改名、姓名或部門修正之後，這一頁與匯出的名單顯示現在的
+  const records = useMemo(() => currentRecords(savedRecords, { people, prizes }), [savedRecords, people, prizes])
+  const voided = useMemo(() => currentRecords(savedVoided, { people, prizes }), [savedVoided, people, prizes])
   const clearRecords = useStore((s) => s.clearRecords)
   const roster = useStore((s) => s.roster)
   const identityHeader = [roster.hasDept && '部門', roster.hasId && '工號'].filter(Boolean).join(' / ')
@@ -18,6 +30,9 @@ export function RecordsSection() {
   const [relay, setRelay] = useState('all')
   const [query, setQuery] = useState('')
   const [askClear, setAskClear] = useState(false)
+  /** 等待確認作廢的記錄 */
+  const [voiding, setVoiding] = useState<WinRecord | null>(null)
+  const [busy, setBusy] = useState(false)
 
   /** 有哪些接力抽獎場次，以及各場人數 */
   const relays = useMemo(() => {
@@ -40,19 +55,49 @@ export function RecordsSection() {
       .filter((r) => !q || `${r.person.name}${roster.hasDept ? r.person.dept : ''}${roster.hasId ? r.person.id : ''}${r.prizeName}${r.gift}`.toLowerCase().includes(q))
   }, [records, filter, relay, query, roster])
 
+  // 別台裝置可能已經把它作廢：對話框只在記錄還在時顯示
+  const target = voiding && records.find((r) => r.id === voiding.id)
+
+  const voidRecord = async (record: WinRecord, choice: VoidChoice) => {
+    setBusy(true)
+    try {
+      const mates = choice.wholeRound ? roundMates(useStore.getState().records, record.id) : []
+      const ids = mates.length ? mates.map((r) => r.id) : [record.id]
+      const res = await requestVoid(ids, { removePeople: choice.removePeople, redraw: choice.redraw })
+      if (!res.ok) {
+        toastError(res.reason)
+        return
+      }
+      setVoiding(null)
+      const summary = `已作廢 ${res.done.length} 筆${res.removedPeople ? `，${res.removedPeople} 人移出名單` : ''}`
+      if (!choice.redraw) {
+        toast(`${summary}，「${record.prizeName}」的名額已退回`)
+        return
+      }
+      const cue = await cueRedraw(res.done)
+      if (!cue) toastError(`${summary}，名額已退回。沒有自動切到「${record.prizeName}」，請自行選擇獎項重抽`)
+      else if (cue.kind === 'relay-finished') toastError(`${summary}，名額已退回。「${cue.title}」沒有還能上台的人，沒有切換畫面`)
+      else if (cue.kind === 'relay') toast(`${summary}。已回到「${cue.title}」，由下一位接著抽`)
+      else if (cue.count === 0) toastError(`${summary}，名額已退回。大螢幕已切到「${cue.title}」，但名單裡目前沒有可以抽的人`)
+      else toast(`${summary}。大螢幕已切到「${cue.title}」，按開始重抽 ${cue.count} 位`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <Section
         title="中獎記錄"
-        sub={`共 ${records.length} 位幸運得主 · ${roundCount(records)} 輪抽獎`}
+        sub={`共 ${records.length} 位幸運得主 · ${roundCount(records)} 輪抽獎${voided.length ? ` · 已作廢 ${voided.length} 筆` : ''}`}
         actions={
           <>
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              disabled={!records.length}
+              disabled={!records.length && !voided.length}
               onClick={() => {
-                saveCsv(recordsToCsv(records, roster), '年會中獎名單.csv')
+                saveCsv(recordsToCsv(records, roster, voided), '年會中獎名單.csv')
                 toast('已匯出中獎名單 CSV')
               }}
             >
@@ -61,7 +106,7 @@ export function RecordsSection() {
             <button
               type="button"
               className="btn btn-danger btn-sm"
-              disabled={!records.length}
+              disabled={!records.length && !voided.length}
               onClick={() => setAskClear(true)}
             >
               清空記錄
@@ -93,7 +138,7 @@ export function RecordsSection() {
             style={{ maxWidth: 300 }}
           />
           <span style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>
-            顯示 {filtered.length} 條
+            顯示 {filtered.length} 條 · 得主不在場或抽錯時，按該列的「作廢」退回名額重抽
           </span>
         </div>
 
@@ -107,12 +152,13 @@ export function RecordsSection() {
                 <th>獎品</th>
                 <th>場次</th>
                 <th>抽獎時間</th>
+                <th style={{ width: 80 }} />
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={identityHeader ? 6 : 5} className="empty">
+                  <td colSpan={identityHeader ? 7 : 6} className="empty">
                     {records.length ? '沒有符合的記錄' : '還沒有中獎記錄，去控制台開啟第一輪幸運吧'}
                   </td>
                 </tr>
@@ -133,6 +179,17 @@ export function RecordsSection() {
                   <td style={{ color: 'var(--muted-dim)', fontSize: 13 }}>
                     {new Date(r.time).toLocaleString('zh-TW')}
                   </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`作廢 ${r.person.name} 的${r.prizeName}`}
+                      disabled={busy}
+                      onClick={() => setVoiding(r)}
+                    >
+                      作廢
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -140,11 +197,25 @@ export function RecordsSection() {
         </div>
       </Section>
 
+      <VoidedList voided={voided} roster={roster} />
+
+      {target && (
+        <VoidRecordDialog
+          key={target.id}
+          record={target}
+          roundSize={roundMates(records, target.id).length}
+          otherWins={records.filter((r) => r.person.id === target.person.id && r.id !== target.id).length}
+          busy={busy}
+          onConfirm={(choice) => void voidRecord(target, choice)}
+          onCancel={() => setVoiding(null)}
+        />
+      )}
+
       <ConfirmDialog
         open={askClear}
         danger
         title="清空中獎記錄？"
-        message={`將刪除全部 ${records.length} 條中獎記錄，所有已中獎人員會重新回到抽獎池。此操作無法復原，建議先匯出備份。`}
+        message={`將刪除全部 ${records.length} 條中獎記錄${voided.length ? `與 ${voided.length} 筆作廢記錄` : ''}，所有已中獎人員會重新回到抽獎池。此操作無法復原，建議先匯出備份。`}
         confirmText="清空記錄"
         onConfirm={() => {
           clearRecords()

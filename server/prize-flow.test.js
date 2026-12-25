@@ -131,3 +131,26 @@ test('每輪人數：存檔裡的本輪人數和流程設定不一致（舊版�
   s().syncBatchToPrize()
   assert.equal(s().batch, 5)
 })
+
+test('本輪人數：別台切換獎項時一併存了人數（例如作廢後只重抽 1 位）就照存檔的數字，沒附人數才自己算', () => {
+  assert.equal(s().selectedPrizeId, 'a')
+  s().applyRemote({ selectedPrizeId: 'c', batch: 1 })
+  assert.equal(s().batch, 1, '切換與人數同一次讀到')
+  s().applyRemote({ selectedPrizeId: 'b' })
+  assert.equal(s().batch, 10, '沒有附人數：依該獎項計算')
+  s().applyRemote({ selectedPrizeId: 'gone', batch: 7 })
+  assert.equal(s().selectedPrizeId, 'a')
+  assert.equal(s().batch, 1, '指定的獎項已不存在：存檔的人數不適用，依退回的獎項計算')
+})
+
+test('本輪人數：選中的獎項被刪除或從獎項表移除時，換到的獎項要重算人數（別台會照這個數字）', () => {
+  load(s().flow, { selectedPrizeId: 'a' })
+  assert.equal(s().batch, 1)
+  assert.ok(s().removePrize('a').ok)
+  assert.deepEqual([s().selectedPrizeId, s().batch], ['b', 10])
+
+  s().setSelectedPrize('c')
+  assert.equal(s().batch, 30)
+  assert.ok(s().savePrizes(s().prizes.filter((p) => p.id !== 'c')).ok)
+  assert.deepEqual([s().selectedPrizeId, s().batch], ['b', 10])
+})

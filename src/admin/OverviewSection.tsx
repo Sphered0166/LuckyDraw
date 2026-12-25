@@ -2,11 +2,16 @@ import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore, roundCount, winnerIds, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
+import { resetRelaySessions } from '../store/relay'
 import { usePool } from '../hooks/useLottery'
 import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { BinaryFileError, readTextFile } from '../lib/encoding'
+import { missingAssetFiles } from '../lib/api'
+import { backupAssetIds, checkBackup, type BackupCheck } from '../lib/backup'
+import { reloadFromSource, useStorage } from '../lib/persist'
 import { giftLabel } from '../lib/gifts'
+import { isSamplePerson } from '../lib/sampleRoster'
 import { Section } from './ui'
 import { UpdateCard } from './UpdateCard'
 
@@ -20,6 +25,7 @@ export function OverviewSection({ go }: { go: (key: string) => void }) {
   const [copyHint, setCopyHint] = useState(false)
 
   const quota = useMemo(() => prizes.reduce((sum, p) => sum + prizeLimit(p), 0), [prizes])
+  const sampleCount = useMemo(() => people.filter(isSamplePerson).length, [people])
   const winners = useMemo(() => winnerIds(records).size, [records])
 
   const stageUrl = `${window.location.origin}${window.location.pathname}#/stage`
@@ -48,6 +54,19 @@ export function OverviewSection({ go }: { go: (key: string) => void }) {
           </button>
         </div>
       </div>
+
+      {sampleCount > 0 && (
+        <div className="notice" role="status">
+          <span>✦</span>
+          <div>
+            <strong>名單裡有 {sampleCount} 位示範資料。</strong>
+            正式抽獎前請到「名單管理」匯入正式名單並移除示範資料，否則會被抽到。
+            <button type="button" className="btn btn-outline btn-sm" style={{ marginLeft: 8 }} onClick={() => go('people')}>
+              前往名單管理
+            </button>
+          </div>
+        </div>
+      )}
 
       <Section title="總體進度" sub="OVERVIEW">
         <dl className="stat-grid">
@@ -162,8 +181,13 @@ function SystemCard() {
   const importBackup = useStore((s) => s.importBackup)
   const resetAll = useStore((s) => s.resetAll)
   const resetLive = useLive((s) => s.resetLive)
+  const mode = useStorage((s) => s.mode)
   const fileRef = useRef<HTMLInputElement>(null)
   const [askReset, setAskReset] = useState(false)
+  /** 已通過檢查、等使用者確認要不要匯入的備份 */
+  const [pending, setPending] = useState<Extract<BackupCheck, { ok: true }> | null>(null)
+  /** 剛匯入的備份用到、但這台電腦沒有的檔案數；'unknown' 是沒辦法確認 */
+  const [missingFiles, setMissingFiles] = useState<number | 'unknown'>(0)
 
   const handleExport = () => {
     const data = exportData()
@@ -180,15 +204,55 @@ function SystemCard() {
 
   const handleImport = async (file: File | undefined) => {
     if (!file) return
+    let parsed: unknown
     try {
       // 同樣不能直接用 file.text()：備份被記事本另存為 ANSI 時同樣會亂碼
       const { text } = await readTextFile(file)
-      importBackup(JSON.parse(text))
-      resetLive()
-      toast('備份已匯入')
+      parsed = JSON.parse(text)
     } catch (err) {
-      toastError(err instanceof BinaryFileError ? `${err.format} 不是備份檔案` : '備份檔案解析失敗')
+      toastError(err instanceof BinaryFileError ? `${err.format} 不是備份檔案` : '這個檔案的內容不是備份檔的格式，沒有匯入')
+      return
     }
+    // 匯入會取代全部資料：先確認真的是備份，再讓使用者看過內容才動手
+    const checked = checkBackup(parsed)
+    if (checked.ok) setPending(checked)
+    else toastError(checked.reason)
+  }
+
+  const applyBackup = async ({ data }: Extract<BackupCheck, { ok: true }>) => {
+    setPending(null)
+    setMissingFiles(0)
+    try {
+      // 先對齊資料檔再匯入：這個視窗的中獎記錄如果比資料檔少（別台剛抽出、還沒同步過來），
+      // 存檔時會被當成「新增記錄」而和那幾筆合併，不是整份取代
+      if (mode === 'json') await reloadFromSource()
+      importBackup(data)
+    } catch (error) {
+      toastError(`備份匯入失敗：${error instanceof Error ? error.message : '內容無法套用'}`)
+      return
+    }
+    resetLive()
+    // 接力抽獎的場次是照原本的名單與獎項排的，換了資料就不能接著用
+    const { saved, reason } = await resetRelaySessions()
+    if (!saved) {
+      // 資料檔還是舊的：這時說「已匯入」就錯了
+      toastError(`備份已套用到這個視窗，但還沒寫入資料檔：${reason}。程式會繼續重試，成功前請不要關閉視窗；接力抽獎的進度還沒清除`)
+      return
+    }
+    // 備份檔不含上傳的檔案：換了電腦時要讓使用者知道缺了哪些，不要等到現場才發現背景或影片是空的
+    const missing = mode === 'json' ? await missingAssetFiles(backupAssetIds(data)) : []
+    setMissingFiles(missing === null ? 'unknown' : missing.length)
+    toast('備份已匯入')
+  }
+
+  const applyReset = async () => {
+    setAskReset(false)
+    setMissingFiles(0)
+    resetAll()
+    resetLive()
+    const { saved, reason } = await resetRelaySessions()
+    if (saved) toast('已恢復初始狀態')
+    else toastError(`這個視窗已恢復初始狀態，但還沒寫入資料檔：${reason}。程式會繼續重試，成功前請不要關閉視窗；接力抽獎的進度還沒清除`)
   }
 
   return (
@@ -219,13 +283,48 @@ function SystemCard() {
           e.target.value = ''
         }}
       />
+      {missingFiles === 'unknown' && (
+        <div className="notice" role="status" style={{ marginBottom: 12 }}>
+          備份已匯入，但沒能確認它用到的背景圖、音樂、獎項影片與簡報頁是否都在這台電腦上。
+          備份檔不含這些檔案，請到各自的設定頁看一下有沒有缺。
+        </div>
+      )}
+      {typeof missingFiles === 'number' && missingFiles > 0 && (
+        <div className="notice" role="status" style={{ marginBottom: 12 }}>
+          剛匯入的備份用到 {missingFiles} 個這台電腦沒有的檔案（背景圖、音樂、獎項影片或簡報頁）。
+          備份檔不含這些檔案，請到各自的設定頁重新上傳，或把原本那台電腦資料目錄裡的 assets 資料夾複製過來。
+        </div>
+      )}
       <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', lineHeight: 1.9 }}>
-        所有名單、獎項與中獎記錄都儲存在瀏覽器本地（localStorage），音訊與背景圖儲存在 IndexedDB。
+        {mode === 'json' ? (
+          <>
+            名單、獎項、中獎記錄與所有設定都存在這台電腦的資料目錄（桌面版可從選單「視窗 → 開啟資料目錄」開啟）。
+            <br />
+            備份檔包含上面這些資料，<b>不含</b>上傳的背景圖、音樂、獎項影片與簡報檔，也不含接力抽獎的進度；
+            換電腦時請連同資料目錄裡的 assets 資料夾一起複製。
+          </>
+        ) : (
+          <>
+            目前沒有連上本機服務，名單、獎項與中獎記錄暫存在瀏覽器（localStorage），音訊與背景圖存在 IndexedDB。
+            <br />
+            更換電腦或清理瀏覽器資料前，請先匯出備份。
+          </>
+        )}
         <br />
-        更換電腦或清理瀏覽器資料前，請先匯出備份。
-        <br />
-        <b style={{ color: 'var(--gold)' }}>建議在活動開始前匯出一份備份</b>，萬一現場出問題可以直接恢復。
+        <b style={{ color: 'var(--gold)' }}>建議在活動開始前匯出一份備份</b>，萬一現場出問題可以直接恢復。匯入備份會取代目前全部的資料。
       </p>
+
+      <ConfirmDialog
+        open={!!pending}
+        danger
+        title="用這份備份取代目前的資料？"
+        message={pending
+          ? `備份裡有 ${pending.summary.people} 人、${pending.summary.prizes} 個獎項、${pending.summary.records} 筆中獎記錄${pending.summary.voided ? `（另有 ${pending.summary.voided} 筆已作廢）` : ''}。目前的名單、獎項、中獎記錄與設定都會被取代，接力抽獎的進度會清掉。此操作無法復原，建議先按「匯出備份」留一份目前的資料。`
+          : ''}
+        confirmText="匯入備份"
+        onConfirm={() => pending && void applyBackup(pending)}
+        onCancel={() => setPending(null)}
+      />
 
       <ConfirmDialog
         open={askReset}
@@ -233,12 +332,7 @@ function SystemCard() {
         title="恢復初始狀態？"
         message="將清空全部名單、獎項配置、中獎記錄與所有設定，並恢復為示範資料。此操作無法復原，請務必先匯出備份。"
         confirmText="確認恢復"
-        onConfirm={() => {
-          resetAll()
-          resetLive()
-          setAskReset(false)
-          toast('已恢復初始狀態')
-        }}
+        onConfirm={() => void applyReset()}
         onCancel={() => setAskReset(false)}
       />
     </Section>

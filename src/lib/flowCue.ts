@@ -4,6 +4,7 @@ import { relayAllowsDraw, relaySwitch, useRelay } from '../store/relay'
 import { useStore } from '../store/useStore'
 import { controlPresentation, patchState, setDisplayTarget } from './api'
 import { activeFlowStep, nativeDeckOf, nativePageOf, stepOfPrize } from './flow'
+import { isUnassignedDraw } from './flowAdvance'
 import { flushPersistenceNow, reloadFromSource, useStorage } from './persist'
 
 /**
@@ -104,6 +105,11 @@ export async function selectPrize(prizeId: string): Promise<boolean> {
 export async function prepareDraw(): Promise<boolean> {
   const { flow, selectedPrizeId, batch } = useStore.getState()
   const active = activeFlowStep(flow)
+  // 目前的抽獎環節還沒選獎項：不能拿上一個獎項來抽，那樣會跳回它的環節
+  if (isUnassignedDraw(active)) {
+    toastError('這個環節還沒選擇獎項，請先到「流程編排」設定，或切換到其他環節')
+    return false
+  }
   const step = active?.kind === 'lottery' && active.prizeId === selectedPrizeId ? null : stepOfPrize(flow, selectedPrizeId)
   if (!step) return relayAllowsDraw()
   if (!(await cueFlowStep(step.id)) || step.kind === 'relay') return false

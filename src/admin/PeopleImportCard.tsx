@@ -5,10 +5,12 @@ import { listZones } from '../lib/zones'
 import { useZoneRenamed } from './zoneRenamed'
 import { COLUMN_LABELS, rosterColumns } from '../lib/roster'
 import { BinaryFileError, ENCODING_LABELS, readTextFile } from '../lib/encoding'
+import { leavingAfterImport, removableSamples, rosterBeforeImport, type ImportMode } from '../lib/sampleRoster'
 import { toast, toastError } from '../components/Toast'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Section } from './ui'
 
-type ImportSummary = { added: number; merged: number; rezoned: number; conflicts: string[]; ambiguous: string[] }
+type ImportSummary = { added: number; merged: number; rezoned: number; removed: number; conflicts: string[]; ambiguous: string[] }
 
 const sampleOf = (list: readonly string[]) => list.slice(0, 5).join('、') + (list.length > 5 ? ` 等 ${list.length} 筆` : '')
 
@@ -20,9 +22,10 @@ const SAMPLE_ROWS: Record<string, string>[] = [
 /** 匯入整份名單：欄位依「名單設定」勾選的項目 */
 export function PeopleImportCard() {
   const people = useStore((s) => s.people)
+  const records = useStore((s) => s.records)
   const prizes = useStore((s) => s.prizes)
   const roster = useStore((s) => s.roster)
-  const addPeople = useStore((s) => s.addPeople)
+  const swapPeople = useStore((s) => s.swapPeople)
   const setPeopleZones = useStore((s) => s.setPeopleZones)
 
   const [raw, setRaw] = useState('')
@@ -31,7 +34,18 @@ export function PeopleImportCard() {
   const [replaceZones, setReplaceZones] = useState(false)
   useZoneRenamed((from, to) => setImportZone((current) => (current === from ? to : current)))
   const [summary, setSummary] = useState<ImportSummary | null>(null)
+  /** 目前名單怎麼處理；null = 還沒選，有示範資料就先移除 */
+  const [modeChoice, setModeChoice] = useState<ImportMode | null>(null)
+  const [askReplace, setAskReplace] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  const samples = useMemo(() => removableSamples(people, records), [people, records])
+  const replaceable = useMemo(() => rosterBeforeImport(people, records, 'replace').removed.length, [people, records])
+  // 示範資料已經移除後，「先移除示範資料」不再適用
+  const mode: ImportMode = (modeChoice === 'samples' && !samples.length ? null : modeChoice) ?? (samples.length ? 'samples' : 'keep')
+
+  // 整份換掉時分區也以這份名單為準：留下來的得主如果也在新名單裡，不保留舊的分區
+  const zonesFromFile = replaceZones || mode === 'replace'
 
   const zones = useMemo(() => listZones(people, prizes, roster.zones).filter(Boolean), [people, prizes, roster.zones])
   const columns = rosterColumns(roster)
@@ -43,20 +57,29 @@ export function PeopleImportCard() {
     ? `有工號比對工號，沒有工號比對姓名${roster.hasDept ? '與部門' : ''}`
     : `比對姓名${roster.hasDept ? '與部門' : ''}`
 
+  const runImport = () => {
+    const { base, removed } = rosterBeforeImport(people, records, mode)
+    const result = parsePeople(raw, base, { zone, replaceZones: zonesFromFile, fields: { id: roster.hasId, dept: roster.hasDept }, knownZones: zones })
+    if (!result.added && !result.merged && !result.conflicts.length && !result.ambiguous.length) {
+      toastError('沒有解析到有效名單')
+      return
+    }
+    const leaving = leavingAfterImport(removed, result)
+    // 移除和加入當成一次變動：分兩次做，中途名單變空會把手動調過的本輪人數重設
+    swapPeople(leaving.map((p) => p.id), result.people)
+    setPeopleZones(result.zones)
+    setRaw('')
+    setModeChoice(null)
+    setSummary({ added: result.added, merged: result.merged, rezoned: result.zones.size, removed: leaving.length, conflicts: result.conflicts, ambiguous: result.ambiguous })
+  }
+
   const handleImport = () => {
     if (!raw.trim()) {
       toastError('請先貼上或匯入名單內容')
       return
     }
-    const result = parsePeople(raw, people, { zone, replaceZones, fields: { id: roster.hasId, dept: roster.hasDept } })
-    if (!result.added && !result.merged && !result.conflicts.length && !result.ambiguous.length) {
-      toastError('沒有解析到有效名單')
-      return
-    }
-    addPeople(result.people)
-    setPeopleZones(result.zones)
-    setRaw('')
-    setSummary({ added: result.added, merged: result.merged, rezoned: result.zones.size, conflicts: result.conflicts, ambiguous: result.ambiguous })
+    if (mode === 'replace' && replaceable > 0) setAskReplace(true)
+    else runImport()
   }
 
   const handleFile = async (file: File | undefined) => {
@@ -69,7 +92,7 @@ export function PeopleImportCard() {
         return
       }
       const label = ENCODING_LABELS[encoding]
-      toast(`已讀入 ${file.name}（${label}${guessed ? ' · 自動識別' : ''}），確認後點「新增名單」`)
+      toast(`已讀入 ${file.name}（${label}${guessed ? ' · 自動識別' : ''}），確認後點「${mode === 'replace' ? '取代名單' : '新增名單'}」`)
     } catch (err) {
       if (err instanceof BinaryFileError) {
         toastError(`${err.format} 不是純文字，請在 Excel 裡「另存新檔 → CSV UTF-8 (逗號分隔)」後再匯入`)
@@ -118,18 +141,36 @@ export function PeopleImportCard() {
           <span style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>要分區請先在上方「名單設定」新增</span>
         )}
         <label className="prize-effect-toggle" title="例如新人升為資深，不想再保留原本的「新人」分區時使用">
-          <input type="checkbox" checked={replaceZones} onChange={(e) => setReplaceZones(e.target.checked)} />
+          <input type="checkbox" checked={zonesFromFile} disabled={mode === 'replace'} onChange={(e) => setReplaceZones(e.target.checked)} />
           已在名單中的人，用這次的分區取代原本的
         </label>
       </div>
+      {people.length > 0 && (
+        <div className="row" style={{ marginBottom: 12 }}>
+          <span style={{ fontSize: 13.5 }}>目前名單裡的人</span>
+          <select
+            aria-label="匯入時怎麼處理目前的名單"
+            value={mode}
+            onChange={(e) => setModeChoice(e.target.value as ImportMode)}
+            style={{ maxWidth: 340 }}
+          >
+            <option value="keep">保留，新的人加在後面</option>
+            {samples.length > 0 && <option value="samples">先移除 {samples.length} 位示範資料</option>}
+            <option value="replace">全部換成這份名單（已中獎的人保留）</option>
+          </select>
+          {mode === 'samples' && (
+            <span style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>示範資料只是讓你試用，留著會被抽到</span>
+          )}
+        </div>
+      )}
       <div className="row">
         <button type="button" className="btn btn-primary" onClick={handleImport}>
-          新增名單
+          {mode === 'replace' ? '取代名單' : '新增名單'}
         </button>
         <span className="hint" style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>
           自動識別 UTF-8 / Big5 / GBK / UTF-16 編碼，Excel 另存為 CSV 可直接匯入；支援逗號 / 全形逗號 /
           Tab 分隔，帶表頭會自動識別列順序；同一人不會重複加入：{identity}。
-          檔案有「分區」欄時一併匯入，多個分區用「、」隔開，新的分區會自動加進分區清單。
+          檔案有「分區」欄時一併匯入，多個分區用「、」隔開，新的分區會自動加進分區清單；和已有分區只差大小寫或全半形的，算同一個分區。
         </span>
       </div>
       {summary && (
@@ -137,6 +178,7 @@ export function PeopleImportCard() {
           <span>✦</span>
           <div>
             <strong>
+              {summary.removed > 0 && `移除原本的 ${summary.removed} 人，`}
               新增 {summary.added} 人，合併重複 {summary.merged} 筆，更新 {summary.rezoned} 人的分區
             </strong>
             {summary.conflicts.length > 0 && (
@@ -153,6 +195,18 @@ export function PeopleImportCard() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={askReplace}
+        danger
+        title="用這份名單取代目前的名單？"
+        message={`目前名單中的 ${replaceable} 人會先移除${people.length > replaceable ? `（已中獎的 ${people.length - replaceable} 人保留）` : ''}，再匯入這份名單；分區也以這份名單為準。此操作無法復原，建議先在「名單總覽」匯出名單。`}
+        confirmText="取代名單"
+        onConfirm={() => {
+          setAskReplace(false)
+          runImport()
+        }}
+        onCancel={() => setAskReplace(false)}
+      />
     </Section>
   )
 }

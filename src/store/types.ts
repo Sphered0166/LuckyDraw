@@ -151,6 +151,14 @@ export type WinRecord = {
   time: string
 }
 
+/** 作廢的中獎記錄：已移出中獎記錄（名額退回），留著備查 */
+export type VoidedRecord = WinRecord & {
+  /** ISO 時間串 */
+  voidedAt: string
+  /** 作廢時一併把這個人移出名單 */
+  personRemoved?: boolean
+}
+
 /** 內建音效（Web Audio 即時合成，不依賴任何音訊檔案） */
 export type SfxKey = 'none' | 'tick' | 'chime' | 'drumroll' | 'fanfare' | 'bell'
 
@@ -235,6 +243,8 @@ export type LotteryData = {
   people: Person[]
   prizes: Prize[]
   records: WinRecord[]
+  /** 作廢的中獎記錄，不計入名額與中獎次數 */
+  voided: VoidedRecord[]
   audio: AudioSettings
   background: BackgroundSettings
   draw: DrawSettings

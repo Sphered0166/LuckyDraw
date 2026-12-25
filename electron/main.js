@@ -1,7 +1,8 @@
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, shell } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createDisplayWindows } from './display-windows.js'
+import { createUnsavedGuard } from './unsaved-guard.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '星耀之夜抽獎系統'
@@ -11,6 +12,30 @@ let baseUrl = ''
 let closePresentations = null
 let quitting = false
 let cleanupPromise = null
+let confirmingQuit = false
+/** 「獎項設定」改到一半還沒儲存時，關閉視窗或結束程式前先問 */
+const unsaved = createUnsavedGuard({
+  ask: (win, detail) => {
+    const options = {
+      type: 'warning',
+      title: APP_NAME,
+      message: '還有修改沒有儲存',
+      detail: `${detail || '「獎項設定」有改到一半、還沒儲存的內容。'}\n\n現在關閉的話，這些修改會消失。`,
+      buttons: ['回去儲存', '不儲存，直接關閉'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }
+    const usable = win && !win.isDestroyed()
+    // 視窗縮到最小或被蓋住時，掛在它上面的對話框可能看不到，程式會像當掉一樣：先把視窗叫出來
+    if (usable) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
+    return (usable ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) === 1 ? 'close' : 'stay'
+  },
+})
 const displayWindows = createDisplayWindows(createWindow, APP_NAME)
 
 app.setName(APP_NAME)
@@ -55,6 +80,12 @@ function createWindow(route = '/#/stage', options = {}) {
       void shell.openExternal(url)
     }
     return { action: 'deny' }
+  })
+
+  win.webContents.on('will-prevent-unload', (event) => {
+    // 服務已經關閉（程式正在結束）時存不了任何東西，留著視窗也沒有用：直接放行
+    if (quitting) event.preventDefault()
+    else unsaved.onWillPreventUnload(event, win)
   })
 
   win.webContents.on('will-navigate', (event, url) => {
@@ -184,7 +215,12 @@ app.on('window-all-closed', () => app.quit())
 app.on('before-quit', (event) => {
   if (!quitting && closePresentations) {
     event.preventDefault()
-    void releaseResourcesBeforeQuit().finally(() => app.quit())
+    if (confirmingQuit) return
+    confirmingQuit = true
+    // 先問有沒有還沒儲存的修改：服務一關就存不了，所以要在關閉服務之前問
+    void unsaved.confirmQuit(BrowserWindow.getAllWindows())
+      .then((ok) => (ok ? releaseResourcesBeforeQuit().finally(() => app.quit()) : undefined))
+      .finally(() => { confirmingQuit = false })
     return
   }
   server?.close()

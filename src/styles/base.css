@@ -447,9 +447,61 @@ tbody tr:hover {
 
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 24px;
+}
+
+/* 對話框裡的單選項（例如作廢中獎記錄時的範圍與後續處理） */
+.dialog-options {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 18px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.dialog-options legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--muted-dim);
+  font-size: 13px;
+}
+
+.dialog-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.dialog-options label:has(input:checked) {
+  border-color: var(--gold-line);
+  background: #ffffff0a;
+}
+
+.dialog-options label.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.dialog-options input {
+  flex: none;
+  margin-top: 4px;
+  accent-color: var(--gold-deep);
+}
+
+.dialog-options small {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
 }
 
 /* ------------------------------------------------------------------ */

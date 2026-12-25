@@ -171,6 +171,7 @@ export function FlowSection() {
     activeIndex,
     reusableDecks,
     nativeDeck,
+    start,
     cueBusy,
     nativeRunning,
     nativeClick,
@@ -952,7 +953,7 @@ export function FlowSection() {
                   ? `抽獎 · ${prizes.find((p) => p.id === active.prizeId)?.name ?? '未選擇獎項'}`
                   : active?.kind === 'relay'
                     ? `接力抽獎 · ${relayStatus(relayView.sessions.find((x) => x.stepId === active.id), relayView.session?.stepId === active.id)}`
-                    : active?.kind === 'interlude' ? '過場畫面' : relayView.session ? `接力抽獎 · ${relayView.session.title}` : '尚未開始流程'}
+                    : active?.kind === 'interlude' ? '過場畫面' : relayView.session ? `接力抽獎 · ${relayView.session.title}` : start.step && start.step.id !== flow.steps[0]?.id ? `上次進行到第 ${flow.steps.indexOf(start.step) + 1} 步「${stepTitle(start.step, prizes)}」` : '尚未開始流程'}
             </span>
           </div>
           <div className="flow-live-actions">
@@ -974,7 +975,7 @@ export function FlowSection() {
                 <button type="button" className="btn btn-primary" disabled={cueBusy} onClick={() => void turnSlide(1)}>下一動畫 / 頁 →</button>
               </>
             )}
-            <button type="button" className="btn btn-primary" disabled={phase === 'rolling' || cueBusy || (active ? activeIndex < 0 || !flow.steps[activeIndex + 1] : !flow.steps.length)} onClick={() => changeStep(1)}>{active ? '下一環節 →' : '開始流程 →'}</button>
+            <button type="button" className="btn btn-primary" disabled={phase === 'rolling' || cueBusy || (active ? activeIndex < 0 || !flow.steps[activeIndex + 1] : !flow.steps.length)} onClick={() => changeStep(1)}>{active ? '下一環節 →' : start.label}</button>
             <button type="button" className="btn btn-ghost" disabled={phase === 'rolling' || cueBusy || !active} onClick={() => void activate(null)}>返回抽獎</button>
           </div>
         </div>

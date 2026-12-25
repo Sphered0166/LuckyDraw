@@ -46,7 +46,7 @@ export type RelaySession = RelayOutline & {
 /** version 只會變大，用來丟棄較晚送達的舊狀態 */
 export type RelayView = { version: number; session: RelaySession | null; sessions: RelayOutline[] }
 export type RelayInput = Partial<RelayConfig> & { personId?: string; stepId?: string; id?: string; from?: string; to?: string }
-export type RelayAction = 'start' | 'press' | 'skip' | 'recall' | 'end' | 'enter' | 'pause' | 'resume' | 'discard'
+export type RelayAction = 'start' | 'press' | 'skip' | 'recall' | 'end' | 'enter' | 'pause' | 'resume' | 'discard' | 'continue'
 export type RelayPlan = { members: number; people: number; gifts: number }
 
 export type { RelayOrder }
@@ -58,7 +58,7 @@ export const ORDER_LABELS: Record<RelayOrder, string> = {
 }
 
 /** 這些操作要讓投影畫面回到抽獎大螢幕；enter / pause 由流程控制自己切換 */
-const SHOWS_STAGE: RelayAction[] = ['start', 'press', 'skip', 'resume']
+const SHOWS_STAGE: RelayAction[] = ['start', 'press', 'skip', 'resume', 'continue']
 
 type RelayStore = {
   view: RelayView
@@ -79,11 +79,21 @@ export const useRelay = create<RelayStore>((set, get) => ({
     if (get().busy) return false
     set({ busy: true })
     try {
-      const { version, session } = get().view
-      const rolling = session?.step.startsWith('rolling')
-      if (!rolling) await flushPersistenceNow() // 名單、獎項或流程剛改過時，先存好再抽
+      const seen = get().view
+      const rolling = seen.session?.step.startsWith('rolling')
+      if (!rolling) {
+        // 名單、獎項或流程剛改過時，先存好再抽
+        const savedAt = useStorage.getState().lastSavedAt
+        await flushPersistenceNow()
+        // 真的存了檔：伺服器可能跟著重算場次、版本號變了，而推送的通知不一定比存檔的回應早到，直接問一次最新的
+        if (useStorage.getState().lastSavedAt !== savedAt) get().receive(await fetchRelay())
+      }
       if (!rolling && SHOWS_STAGE.includes(action)) await setDisplayTarget('stage')
-      const res = await postRelay({ action, expect: version, ...input })
+      // 存檔之後伺服器可能只是重算了人數，版本號跟著變了：步驟和輪到的人都沒變，就照新的版本號送出。
+      // 其他情況照按下時看到的版本送，讓伺服器擋下「畫面已經不一樣了」的操作。
+      const now = get().view
+      const same = now.session?.id === seen.session?.id && now.session?.step === seen.session?.step && now.session?.current?.id === seen.session?.current?.id
+      const res = await postRelay({ action, expect: same ? now.version : seen.version, ...input })
       get().receive(res.view)
       // 別台裝置搶先按下：畫面已更新成最新狀態，不需要當成錯誤
       if (res.error && !(res.stale && action === 'press')) toastError(res.error)
@@ -145,6 +155,26 @@ export async function freshRelaySessions(): Promise<RelayOutline[] | null> {
 }
 
 export const isOpenRelay = (s: RelayOutline) => s.step !== 'finished'
+
+/** 抽完或提早結束的場次現在又有得抽（補了獎品、加了人、作廢了記錄）：可以接著抽 */
+export const canContinueRelay = (s: RelayOutline) => !isOpenRelay(s) && s.peopleLeft > 0 && s.giftsLeft > 0
+
+/**
+ * 匯入備份、恢復初始狀態之後呼叫：場次是照原本的名單與獎項排的，全部清掉，
+ * 之後進入環節會照新的資料重新開始。中獎記錄不受影響。
+ * 回傳新資料有沒有存進資料檔；沒存進去時場次不會清掉。
+ */
+export async function resetRelaySessions(): Promise<{ saved: boolean; reason?: string }> {
+  if (useStorage.getState().mode !== 'json') return { saved: true }
+  await flushPersistenceNow() // 先把新的資料存好，其他裝置收到「場次已清空」時才不會還看著舊資料
+  // 新資料沒存進去（服務沒回應、檔案太大、磁碟寫不進去）時，資料檔還是舊的，場次不能清
+  const failed = useStorage.getState().error
+  if (failed) return { saved: false, reason: failed }
+  const res = await postRelay({ action: 'reset' })
+  useRelay.getState().receive(res.view)
+  if (res.error) toastError(`接力抽獎的進度沒有清掉：${res.error}。請到「接力抽獎」頁逐場清除進度`)
+  return { saved: true }
+}
 
 /** 流程與場次清單上的狀態文字 */
 export function relayStatus(s: RelayOutline | undefined, active: boolean): string {

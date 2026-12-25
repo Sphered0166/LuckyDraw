@@ -67,7 +67,8 @@ export function rotateRemoteToken() {
 }
 
 export function isLoopbackAddress(address) {
-  if (!address) return true
+  // 連線中斷後讀不到位址：不能當成本機，否則送出請求就斷線的裝置會被當成這台電腦
+  if (!address) return false
   const raw = String(address).trim().toLowerCase()
   return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1' || raw.startsWith('127.')
 }

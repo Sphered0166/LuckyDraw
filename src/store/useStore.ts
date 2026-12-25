@@ -13,15 +13,17 @@ import type {
   FlowSlidePage,
   FlowStep,
   StageCopy,
+  VoidedRecord,
   WinRecord,
 } from './types'
 import { activeFlowStep, isDrawStep, normalizePages, prizeStep, sourcePagesOf, stepOfPrize, unplacedPrizes } from '../lib/flow'
 import { resolvePrizeEffect } from '../lib/prizeEffect'
 import { eligiblePeople, listZones, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
-import { adoptZones, buildPerson, checkZoneName, DEFAULT_ROSTER, mergeRoster, planZoneRename, renameZoneIn, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
+import { adoptZones, buildPerson, checkZoneName, editPerson, DEFAULT_ROSTER, mergeRoster, planZoneRename, renameZoneIn, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
 import { demoPeople } from '../lib/csv'
 import { uid } from '../lib/random'
 import { checkGiftItems, giftTotal, normalizeGiftItems } from '../lib/gifts'
+import { planVoid, type VoidOptions } from '../lib/voidPlan'
 import { DEFAULT_COPY } from '../lib/theme'
 
 /** 離線備援用的 localStorage key（同時也是舊版本的儲存位置，做了相容讀取） */
@@ -80,6 +82,7 @@ export function initialData(): LotteryData {
     people: demoPeople(300),
     prizes: DEFAULT_PRIZES.map((p) => ({ ...p })),
     records: [],
+    voided: [],
     audio: { ...DEFAULT_AUDIO },
     background: { ...DEFAULT_BACKGROUND },
     draw: { ...DEFAULT_DRAW },
@@ -177,6 +180,30 @@ export function autoBatchFor(data: BatchScope, prizeId: string): number {
 function perRoundOf(flow: EventFlow | undefined, prizeId: string): number | undefined {
   const step = flow ? stepOfPrize(flow, prizeId) : null
   return step?.kind === 'lottery' ? step.batch : undefined
+}
+
+type BatchState = BatchScope & Pick<LotteryData, 'selectedPrizeId' | 'batch'>
+
+/**
+ * 名單、獎品數量或中獎記錄變動之後的「本輪抽取」，讓畫面上的數字和實際會抽出的人數一致。
+ * 原本就是跟著名額走的（沒有手動調過）繼續跟著；主持人手動調過的保留，只收斂到還抽得出來的人數。
+ * @param before 變動前的資料（含當時的本輪人數）
+ * @param after  變動後的資料
+ */
+export function followBatch(before: BatchState, after: BatchScope): number {
+  const id = before.selectedPrizeId
+  if (before.batch === autoBatchFor(before, id)) return autoBatchFor(after, id)
+  const available = Math.min(remainingOf(after, id), drawPool(after, prizeById(after, id)).length)
+  return clampBatch(Math.min(before.batch, available), after.draw)
+}
+
+/**
+ * 一輪抽完之後的「本輪抽取」。流程設定了每輪人數時回到設定——
+ * 臨時調整、作廢後只重抽幾位都只用一輪；沒有設定時同 followBatch。
+ */
+function batchAfterRound(before: BatchState, after: BatchScope): number {
+  const id = before.selectedPrizeId
+  return perRoundOf(after.flow, id) === undefined ? followBatch(before, after) : autoBatchFor(after, id)
 }
 
 /** 部門保底是否生效：規則有開，而且這次名單有部門欄 */
@@ -324,8 +351,17 @@ type Actions = {
   /** 限定獎項可參加的分區；undefined 代表所有人 */
   setPrizeZones: (id: string, zones: string[] | undefined) => void
   removePerson: (id: string) => { ok: boolean; reason?: string }
+  /** 一次移除多人（例如示範資料）；已有中獎記錄的人不移除。回傳實際移除的人數 */
+  removePeople: (ids: readonly string[]) => number
+  /**
+   * 匯入時換掉名單：移除一批人、加入一批人，當成一次變動。
+   * 分兩次做的話，中途名單變空會把手動調過的「本輪抽取」重設。已有中獎記錄的人不移除。
+   */
+  swapPeople: (removeIds: readonly string[], add: readonly Person[]) => { removed: number; added: number }
   /** 單筆新增人員；已在名單中或資料不完整時不加入，回傳原因 */
   addPerson: (input: PersonInput) => PersonResult
+  /** 修改一個人的姓名、部門、工號；已有中獎記錄的人不能改工號 */
+  updatePerson: (id: string, input: PersonInput) => PersonResult
   /** 名單有沒有工號、部門欄 */
   updateRoster: (patch: Partial<Pick<RosterSettings, 'hasId' | 'hasDept'>>) => void
   addZone: (name: string) => { ok: boolean; reason?: string }
@@ -338,7 +374,14 @@ type Actions = {
   savePrizes: (prizes: Prize[]) => { ok: boolean; reason?: string }
   addPrize: () => Prize
   removePrize: (id: string) => { ok: boolean; reason?: string }
+  /** 獎項往上（-1）或往下（1）移一格；只改獎項清單的順序，流程的順序不動。到頭了回傳 false */
+  movePrize: (id: string, delta: -1 | 1) => boolean
   pushRecords: (records: WinRecord[]) => void
+  /**
+   * 作廢中獎記錄：名額退回、留在作廢清單。只給沒有後端的離線模式用；
+   * 有後端時請走 lib/voidRequest 交給伺服器，才不會用這台較舊的記錄蓋掉別台剛抽出的得主。
+   */
+  voidRecords: (ids: readonly string[], options?: VoidOptions) => { ok: true; count: number; removedPeople: number } | { ok: false; reason: string }
   clearRecords: () => void
   updateAudio: (patch: Partial<AudioSettings>) => void
   updateBackground: (patch: Partial<BackgroundSettings>) => void
@@ -357,7 +400,7 @@ type Actions = {
   resetAll: () => void
   /** 外部資料（後端 JSON / 備份檔案 / 另一個視窗）合併進 store */
   applyRemote: (patch: Partial<LotteryData>) => void
-  /** 匯入備份檔。舊版備份沒有名單設定，回到預設，不沿用目前活動的設定 */
+  /** 匯入備份檔。舊版備份沒有名單設定與作廢清單，回到預設，不沿用目前活動的 */
   importBackup: (data: Partial<LotteryData>) => void
   exportData: () => LotteryData
 }
@@ -373,7 +416,12 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     if (!people.length) return 0
     const taken = new Set(get().people.map((p) => p.id))
     const fresh = people.filter((p) => !taken.has(p.id))
-    if (fresh.length) set((s) => ({ people: [...s.people, ...fresh], roster: adoptZones(s.roster, fresh) }))
+    if (fresh.length) {
+      set((s) => {
+        const next = [...s.people, ...fresh]
+        return { people: next, roster: adoptZones(s.roster, fresh), batch: followBatch(s, { ...s, people: next }) }
+      })
+    }
     return fresh.length
   },
 
@@ -381,8 +429,19 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     const s = get()
     const result = buildPerson(input, s.people, s.roster)
     if (!result.ok) return result
-    // 和匯入一樣不動「本輪人數」：主持人可能已經在大螢幕上手動調過
-    set({ people: [...s.people, result.person], roster: adoptZones(s.roster, [result.person]) })
+    // 和匯入一樣：本輪人數原本跟著可抽人數的繼續跟著，主持人手動調過的不動
+    const people = [...s.people, result.person]
+    set({ people, roster: adoptZones(s.roster, [result.person]), batch: followBatch(s, { ...s, people }) })
+    return result
+  },
+
+  updatePerson: (id, input) => {
+    const s = get()
+    const current = s.people.find((p) => p.id === id)
+    if (!current) return { ok: false, reason: '找不到這個人，可能已經被移出名單' }
+    const result = editPerson(current, input, s.people, s.roster, s.records.some((r) => r.person.id === id))
+    // 分區沒有變，能抽的人數也沒有變，本輪人數不必重算
+    if (result.ok) set({ people: s.people.map((p) => (p === current ? result.person : p)) })
     return result
   },
 
@@ -462,23 +521,51 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   removePerson: (id) => {
     const s = get()
     if (s.records.some((r) => r.person.id === id)) {
-      return { ok: false, reason: '該成員已有中獎記錄，請先清空中獎記錄' }
+      return { ok: false, reason: '該成員已有中獎記錄，請先到「中獎記錄」把他的記錄作廢' }
     }
-    set({ people: s.people.filter((p) => p.id !== id) })
+    const people = s.people.filter((p) => p.id !== id)
+    set({ people, batch: followBatch(s, { ...s, people }) })
     return { ok: true }
+  },
+
+  removePeople: (ids) => {
+    const s = get()
+    const winners = winnerIds(s.records)
+    const leaving = new Set(ids.filter((id) => !winners.has(id)))
+    const people = s.people.filter((p) => !leaving.has(p.id))
+    if (people.length !== s.people.length) set({ people, batch: followBatch(s, { ...s, people }) })
+    return s.people.length - people.length
+  },
+
+  swapPeople: (removeIds, add) => {
+    const s = get()
+    const winners = winnerIds(s.records)
+    const leaving = new Set(removeIds.filter((id) => !winners.has(id)))
+    const staying = s.people.filter((p) => !leaving.has(p.id))
+    const taken = new Set(staying.map((p) => p.id))
+    const fresh = add.filter((p) => !taken.has(p.id))
+    const removed = s.people.length - staying.length
+    if (removed || fresh.length) {
+      const people = [...staying, ...fresh]
+      set({ people, roster: adoptZones(s.roster, fresh), batch: followBatch(s, { ...s, people }) })
+    }
+    return { removed, added: fresh.length }
   },
 
   clearPending: () => {
     const s = get()
     const kept = new Set(s.records.map((r) => r.person.id))
-    const removed = s.people.length - kept.size
-    set({ people: s.people.filter((p) => kept.has(p.id)) })
-    return Math.max(0, removed)
+    const people = s.people.filter((p) => kept.has(p.id))
+    set({ people, batch: followBatch(s, { ...s, people }) })
+    return s.people.length - people.length
   },
 
   loadDemo: (replace) => {
     const demo = demoPeople(300)
-    set((s) => ({ people: replace ? demo : dedupeAppend(s.people, demo) }))
+    set((s) => {
+      const people = replace ? demo : dedupeAppend(s.people, demo)
+      return { people, batch: followBatch(s, { ...s, people }) }
+    })
   },
 
   savePrizes: (prizes) => {
@@ -503,7 +590,11 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     const normalized = prizes.map((p) => ({ ...p, maxDraw: Math.min(p.maxDraw, p.total) }))
     const nextSelected = normalized.some((p) => p.id === s.selectedPrizeId) ? s.selectedPrizeId : normalized[0].id
     const added = normalized.filter((p) => !prizeById(s, p.id)).map((p) => prizeStep(p.id))
-    set({ prizes: normalized, selectedPrizeId: nextSelected, flow: normalizeFlow({ ...s.flow, steps: [...s.flow.steps, ...added] }, normalized) })
+    const flow = normalizeFlow({ ...s.flow, steps: [...s.flow.steps, ...added] }, normalized)
+    // 選中的獎項還在：獎品數量改了，本輪人數跟著變（手動調過的保留）；被刪掉而換了獎項則照新的獎項重算
+    const next = { prizes: normalized, flow }
+    const batch = nextSelected === s.selectedPrizeId ? followBatch(s, { ...s, ...next }) : autoBatchFor({ ...s, ...next }, nextSelected)
+    set({ ...next, selectedPrizeId: nextSelected, batch })
     return { ok: true }
   },
 
@@ -521,17 +612,44 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     if (s.prizes.length <= 1) return { ok: false, reason: '至少保留一個獎項' }
     if (usedCount(s, id)) return { ok: false, reason: '該獎項已產生中獎記錄，無法刪除' }
     const prizes = s.prizes.filter((p) => p.id !== id)
-    const steps = s.flow.steps.filter((step) => step.kind !== 'lottery' || step.prizeId !== id)
-    set({ prizes, selectedPrizeId: s.selectedPrizeId === id ? prizes[0].id : s.selectedPrizeId, flow: normalizeFlow({ ...s.flow, steps }, prizes) })
+    const flow = normalizeFlow({ ...s.flow, steps: s.flow.steps.filter((step) => step.kind !== 'lottery' || step.prizeId !== id) }, prizes)
+    const nextSelected = s.selectedPrizeId === id ? prizes[0].id : s.selectedPrizeId
+    set({ prizes, selectedPrizeId: nextSelected, flow, ...batchAfterSwitch(s, { prizes, flow }, nextSelected) })
     return { ok: true }
   },
 
-  pushRecords: (records) => set((s) => ({ records: [...s.records, ...records] })),
+  movePrize: (id, delta) => {
+    const s = get()
+    const from = s.prizes.findIndex((p) => p.id === id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= s.prizes.length) return false
+    const prizes = [...s.prizes]
+    ;[prizes[from], prizes[to]] = [prizes[to], prizes[from]]
+    set({ prizes })
+    return true
+  },
+
+  pushRecords: (records) => set((s) => {
+    const next = [...s.records, ...records]
+    return { records: next, batch: batchAfterRound(s, { ...s, records: next }) }
+  }),
+
+  voidRecords: (ids, options) => {
+    const s = get()
+    const plan = planVoid(s, ids, options)
+    if (!plan) return { ok: false, reason: '找不到這筆中獎記錄，可能已經作廢' }
+    const next = { records: plan.records, voided: plan.voided, people: plan.people }
+    // 名額退回之後，本輪人數原本跟著名額的繼續跟著；手動調過的不動
+    set({ ...next, batch: followBatch(s, { ...s, ...next }) })
+    return { ok: true, count: plan.done.length, removedPeople: plan.removedPeople }
+  },
 
   clearRecords: () => set((s) => {
     const records: WinRecord[] = []
+    const voided: VoidedRecord[] = []
     return {
       records,
+      voided,
       // 清空中獎歷史後，目前獎項重新擁有完整名額；本輪人數同步回該獎項的可抽人數。
       batch: autoBatchFor({ ...s, records }, s.selectedPrizeId),
     }
@@ -593,6 +711,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       const prizes =
         Array.isArray(patch.prizes) && patch.prizes.length ? normalizePrizes(patch.prizes) : s.prizes
       const records = Array.isArray(patch.records) ? patch.records : s.records
+      const voided = Array.isArray(patch.voided) ? patch.voided : s.voided
       const mergedDraw = patch.draw ? { ...s.draw, ...patch.draw } : s.draw
       // 老版本的 settings.json 裡沒有 deptCoverage。undefined 是假值，會靜默關掉
       // 部門保底，所以這裡顯式正規化：只有使用者明確關掉（false）才不生效。
@@ -601,12 +720,15 @@ export const useStore = create<LotteryStore>()((set, get) => ({
 
       let selectedPrizeId = patch.selectedPrizeId ?? s.selectedPrizeId
       if (!prizes.some((p) => p.id === selectedPrizeId)) selectedPrizeId = prizes[0].id
+      // 存檔的本輪人數是配著存檔的獎項算的；那個獎項已經不存在（上面退回第一個）時不適用
+      const savedBatch = (patch.selectedPrizeId ?? s.selectedPrizeId) === selectedPrizeId ? patch.batch : undefined
 
       return {
         copy: patch.copy ? { ...s.copy, ...patch.copy } : s.copy,
         people,
         prizes,
         records,
+        voided,
         audio: patch.audio ? { ...s.audio, ...patch.audio } : s.audio,
         background: patch.background ? { ...s.background, ...patch.background } : s.background,
         draw,
@@ -614,24 +736,30 @@ export const useStore = create<LotteryStore>()((set, get) => ({
         flow,
         roster: patch.roster ? mergeRoster(s.roster, patch.roster) : s.roster,
         /*
-          選中獎項變了（例如管理端切了獎項），「本輪抽取」要跟著走，
-          否則大螢幕還停在舊獎項的人數上。
-          純資料同步（獎項沒變）時保持原值，別覆蓋使用者在大螢幕上手動調過的數字。
-          別台改了「每輪抽幾位」時，它算好的本輪人數會跟著流程一起存檔、一起同步過來，這裡不必重算；
-          自己重算反而會讓本機的數字和存檔不一致，下次同步又被蓋回去。
+          「本輪抽取」以存檔的數字為準：別台切換獎項、改「每輪抽幾位」或作廢後只重抽幾位時，
+          它算好的人數會一起存檔、一起同步過來。自己重算會讓本機的數字和存檔不一致
+          （例如重抽 1 位，大螢幕卻顯示整輪的人數），下次同步又被蓋回去。
+          資料沒有附人數時：選中獎項變了就依新獎項計算，否則大螢幕還停在舊獎項的人數上；
+          獎項沒變則保持原值，別覆蓋使用者手動調過的數字。
         */
         batch:
-          selectedPrizeId !== s.selectedPrizeId
-            ? autoBatchFor({ prizes, records, people, draw, flow }, selectedPrizeId)
-            : patch.batch !== undefined
-              ? clampBatch(patch.batch, draw)
+          savedBatch !== undefined
+            ? clampBatch(savedBatch, draw)
+            : selectedPrizeId !== s.selectedPrizeId
+              ? autoBatchFor({ prizes, records, people, draw, flow }, selectedPrizeId)
               : clampBatch(s.batch, draw),
       }
     }),
 
   importBackup: (data) => {
     const backup: Partial<LotteryData> = data && typeof data === 'object' ? data : {}
-    get().applyRemote({ ...backup, roster: backup.roster ?? { ...DEFAULT_ROSTER } })
+    // 備份裡沒有的中獎記錄、作廢清單都當成空的：匯入是整份取代，不能留著目前活動的
+    get().applyRemote({
+      ...backup,
+      roster: backup.roster ?? { ...DEFAULT_ROSTER },
+      records: Array.isArray(backup.records) ? backup.records : [],
+      voided: Array.isArray(backup.voided) ? backup.voided : [],
+    })
   },
 
   exportData: () => {
@@ -641,6 +769,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       people: s.people,
       prizes: s.prizes,
       records: s.records,
+      voided: s.voided,
       audio: s.audio,
       background: s.background,
       draw: s.draw,
@@ -651,6 +780,14 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     }
   },
 }))
+
+/**
+ * 選中的獎項被刪掉、換成另一個時，本輪人數要照新的獎項重算並一起存檔：
+ * 其他裝置同步時是照存檔的數字，不會自己再算。
+ */
+function batchAfterSwitch(s: LotteryData, next: Pick<LotteryData, 'prizes' | 'flow'>, selectedPrizeId: string): { batch?: number } {
+  return selectedPrizeId === s.selectedPrizeId ? {} : { batch: autoBatchFor({ ...s, ...next }, selectedPrizeId) }
+}
 
 function dedupeAppend(base: readonly Person[], extra: readonly Person[]): Person[] {
   const taken = new Set(base.map((p) => p.id))

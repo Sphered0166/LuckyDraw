@@ -169,3 +169,65 @@ export function buildPerson(
   const zones = uniqueZones(input.zones ?? [])
   return { ok: true, person: { id: id || makeId(), name, dept, ...(zones.length ? { zones } : {}) } }
 }
+
+/**
+ * 修改視窗送出的內容：只帶自己改過的欄位，其他欄位用這個人現在的資料。
+ * 視窗開著的期間別的視窗可能改了同一個人，整份送出會把人家剛改的蓋回去。
+ * @param opened 打開視窗時的資料；now 是現在名單上的資料
+ */
+export function mergeEdit(opened: Person, form: Required<Pick<PersonInput, 'name' | 'dept' | 'id'>>, now: Person): PersonInput {
+  const pick = (key: 'name' | 'dept' | 'id') => (form[key] !== opened[key] ? form[key] : now[key])
+  return { name: pick('name'), dept: pick('dept'), id: pick('id') }
+}
+
+/**
+ * 改工號前要先確認沒有接力抽獎的場次：場次的排隊順序、跳過名單、台上的人都是照工號記的，
+ * 改了工號，他會重新排到最後、跳過的人又被抽到。回傳不能改的原因；可以改時回傳 null。
+ * @param sessions 伺服器上的場次；null 代表問不到
+ */
+export function relayBlocksIdChange(sessions: readonly { title: string }[] | null): string | null {
+  if (sessions === null) return '連不到抽獎服務，沒辦法確認接力抽獎的進度，工號先不要改'
+  if (!sessions.length) return null
+  const titles = sessions.map((s) => s.title).join('、')
+  // 抽完的場次也算：補了獎品或作廢記錄之後還能接著抽，所以不是「等它結束」就可以改
+  return `接力抽獎「${titles}」是照工號排隊的（抽完的場次也還能接著抽），現在改工號會讓他重新排隊或被重複抽到。請先到「接力抽獎」頁清除這些場次的進度再改`
+}
+
+/**
+ * 修改名單裡的一個人（姓名、部門、工號打錯時）。分區不在這裡改。
+ * 沒勾選的欄位維持原樣；工號留白就沿用原本的。
+ * @param idLocked 這個人已有中獎記錄：記錄是照工號認人的，工號不能改
+ */
+export function editPerson(
+  current: Person,
+  input: PersonInput,
+  people: readonly Person[],
+  roster: Pick<RosterSettings, 'hasId' | 'hasDept'>,
+  idLocked = false,
+): PersonResult {
+  const others = people.filter((p) => p.id !== current.id)
+  const name = (input.name ?? '').trim().slice(0, MAX_NAME_LENGTH)
+  const dept = roster.hasDept ? (input.dept ?? '').trim().slice(0, MAX_DEPT_LENGTH) : current.dept
+  const id = (roster.hasId && (input.id ?? '').trim().slice(0, MAX_ID_LENGTH)) || current.id
+  if (!name) return { ok: false, reason: '請輸入姓名' }
+
+  if (id !== current.id) {
+    if (idLocked) return { ok: false, reason: `「${current.name}」已有中獎記錄，工號不能改；要改請先到「中獎記錄」把他的記錄作廢` }
+    const taken = others.find((p) => p.id === id)
+    if (taken) return { ok: false, reason: `工號 ${id} 已經是「${taken.name}」` }
+  }
+  // 改完會不會變成和別人是同一個人：判斷方式和新增時一樣。原本就同名的不擋，只擋這次改出來的
+  const moved = id !== current.id || nameKey(name) !== nameKey(current.name) || nameKey(dept) !== nameKey(current.dept)
+  if (moved && roster.hasId) {
+    const same = others.find((p) => looseId(p.id) === looseId(id) && nameKey(p.name) === nameKey(name))
+    if (same) return { ok: false, reason: `名單裡已經有「${same.name}」（工號 ${same.id}）` }
+  }
+  if (moved && !roster.hasId) {
+    const same = others.find((p) => nameKey(p.name) === nameKey(name) && (!roster.hasDept || nameKey(p.dept) === nameKey(dept)))
+    if (same) {
+      const who = roster.hasDept && same.dept ? `${same.name}（${same.dept}）` : same.name
+      return { ok: false, reason: `名單裡已經有「${who}」。若是另一位同名的人，請${roster.hasDept ? '填上不同的部門，或' : ''}在姓名後加註區分` }
+    }
+  }
+  return { ok: true, person: { ...current, id, name, dept } }
+}

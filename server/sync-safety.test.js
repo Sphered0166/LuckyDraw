@@ -14,13 +14,14 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lucky-night-sync-'))
 process.env.LUCKY_NIGHT_DATA_DIR = dataDir
 const { startServer } = await import('./index.js')
 const { getRemoteState } = await import('./remote.js')
+const { relayAction, relayView } = await import('./relay.js')
 const file = (name) => path.join(dataDir, `${name}.json`)
 const readFile = (name) => JSON.parse(fs.readFileSync(file(name), 'utf8'))
 
 const src = (rel) => path.resolve(import.meta.dirname, '../src', rel).replaceAll('\\', '/')
 const bundle = await build({
   stdin: {
-    contents: `export * from '${src('store/useStore.ts')}'; export { useLive } from '${src('store/live.ts')}'; export * from '${src('lib/persist.ts')}'; export { fetchHealth } from '${src('lib/api.ts')}'`,
+    contents: `export * from '${src('store/useStore.ts')}'; export { useLive } from '${src('store/live.ts')}'; export * from '${src('lib/persist.ts')}'; export { fetchHealth } from '${src('lib/api.ts')}'; export { requestVoid } from '${src('lib/voidRequest.ts')}'; export { cueRedraw } from '${src('lib/redrawCue.ts')}'; export { prepareDraw } from '${src('lib/flowCue.ts')}'; export { useRelay } from '${src('store/relay.ts')}'`,
     resolveDir: src(''), loader: 'ts',
   },
   bundle: true, write: false, format: 'iife', globalName: 'app', platform: 'browser',
@@ -185,7 +186,7 @@ beforeEach(async () => {
   while (devices.length) devices.pop().close()
   await fetch(`${base}/api/state`, {
     method: 'PATCH',
-    body: JSON.stringify({ people, prizes, records: [], settings: { selectedPrizeId: 'p', batch: 5, roster: { hasId: true, hasDept: true, zones: [] }, draw: { ...readFile('settings').draw, batchMax: 5, soundOnDraw: false } } }),
+    body: JSON.stringify({ people, prizes, records: [], voided: [], settings: { selectedPrizeId: 'p', batch: 5, roster: { hasId: true, hasDept: true, zones: [] }, draw: { ...readFile('settings').draw, batchMax: 5, soundOnDraw: false } } }),
   })
 })
 const rounds = () => new Set(readFile('records').map((r) => r.round)).size
@@ -773,4 +774,194 @@ test('名單設定、分區與單筆新增的人會存檔，並同步到其他�
   assert.deepEqual(readFile('settings').roster, { hasId: false, hasDept: true, zones: ['資深'] })
   await until(() => stage.data.roster.hasId === false && stage.data.people.some((p) => p.name === '臨時加入'), '大螢幕同步')
   assert.deepEqual([...stage.data.roster.zones], ['資深'])
+})
+
+test('管理端畫面較舊時作廢一筆：只動那一筆，不會蓋掉大螢幕剛抽出的得主', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5 && admin.data.records.length === 5, '第一輪同步到管理端')
+  admin.readsFail = true // 管理端之後讀不到新資料，畫面停在第一輪
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 10, '第二輪寫入')
+  assert.equal(admin.data.records.length, 5)
+
+  const target = admin.data.records[0]
+  const res = await admin.app.requestVoid([target.id])
+  assert.equal(res.ok, true)
+  assert.equal(readFile('records').length, 9, '只少了作廢的那一筆')
+  assert.equal(rounds(), 2, '第二輪的得主都還在')
+  assert.ok(!readFile('records').some((r) => r.id === target.id))
+  assert.deepEqual(readFile('voided').map((r) => r.id), [target.id])
+
+  admin.readsFail = false
+  await until(() => admin.data.records.length === 9 && admin.data.voided.length === 1, '管理端補上最新資料')
+  await until(() => stage.data.records.length === 9 && stage.data.voided.length === 1, '大螢幕同步')
+  assert.equal(readFile('records').length, 9, '之後的同步也不會把它加回來')
+})
+
+test('大螢幕還停在揭曉畫面時作廢其中一位：回到待機，不再顯示他', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => admin.live.snapshot.phase === 'done' && admin.data.records.length === 5, '管理端看到揭曉')
+  const res = await admin.app.requestVoid([admin.data.records[0].id])
+  assert.equal(res.ok, true)
+  await until(() => stage.live.snapshot.phase === 'idle', '大螢幕回到待機')
+  assert.equal(stage.live.snapshot.winners.length, 0)
+})
+
+test('作廢並重抽：大螢幕切到該獎項，本輪人數等於作廢的人數（換獎項與人數同一次讀到也一樣）', { timeout: 20000 }, async () => {
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [...prizes, { id: 'q', name: '加碼獎', gift: '禮券', total: 2, maxDraw: 2 }] }) })
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => admin.data.records.length === 5, '第一輪同步到管理端')
+  admin.data.setSelectedPrize('q')
+  await until(() => stage.data.selectedPrizeId === 'q', '大螢幕跟著換到下一個獎項')
+  assert.equal(admin.data.batch, 2, '切換前的本輪人數剛好等於待會要重抽的人數')
+
+  const ids = admin.data.records.slice(0, 2).map((r) => r.id)
+  stage.readsFail = true // 大螢幕這段時間讀不到資料：恢復後一次讀到「換回獎項」與「重抽人數」
+  const res = await admin.app.requestVoid(ids, { redraw: true })
+  assert.equal(res.ok, true)
+  const cue = await admin.app.cueRedraw(res.done)
+  assert.deepEqual([cue.kind, cue.title, cue.count], ['prize', '普獎', 2])
+  assert.deepEqual([admin.data.selectedPrizeId, admin.data.batch], ['p', 2])
+  await until(() => readFile('settings').selectedPrizeId === 'p' && readFile('settings').batch === 2, '重抽設定存檔')
+
+  stage.readsFail = false
+  await until(() => stage.data.selectedPrizeId === 'p' && stage.data.records.length === 3, '大螢幕同步')
+  assert.equal(stage.data.batch, 2, '大螢幕的本輪人數')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '重抽 2 位')
+  assert.ok(winnersUnique())
+  assert.equal(readFile('voided').length, 2)
+})
+
+test('只作廢目前獎項的記錄：本輪人數跟著退回的名額變，並同步到大螢幕', { timeout: 20000 }, async () => {
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [{ id: 'q', name: '加碼獎', gift: '禮券', total: 2, maxDraw: 2 }, ...prizes], settings: { selectedPrizeId: 'q', batch: 2 } }) })
+  const stage = await device('stage')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 2, '加碼獎抽完')
+  const admin = await device('admin')
+  assert.equal(admin.data.batch, 1, '名額已滿')
+
+  const res = await admin.app.requestVoid(admin.data.records.map((r) => r.id))
+  assert.equal(res.ok, true)
+  assert.equal(admin.data.batch, 2, '退回 2 個名額')
+  await until(() => readFile('settings').batch === 2, '本輪人數存檔')
+  await until(() => stage.data.records.length === 0 && stage.data.batch === 2, '大螢幕同步')
+})
+
+test('作廢並重抽接力抽獎的記錄：那一場重新開啟，流程切回該環節', { timeout: 20000 }, async () => {
+  const before = readFile('settings').flow
+  const steps = [{ id: 'relay1', kind: 'relay', title: '加碼接力', slideAssetIds: [], prizeId: null, relay: { order: 'list', zone: null, prizeIds: ['r'] } }]
+  await fetch(`${base}/api/state`, {
+    method: 'PATCH',
+    body: JSON.stringify({ prizes: [...prizes, { id: 'r', name: '接力獎', gift: '紅包', total: 2, maxDraw: 2 }], settings: { flow: { prizesLoaded: true, activeStepId: null, slideIndex: 0, steps } } }),
+  })
+  const relay = async (action, extra) => (await fetch(`${base}/api/relay`, { method: 'POST', body: JSON.stringify({ action, ...extra }) })).json()
+  try {
+    let view = await relay('enter', { stepId: 'relay1' })
+    for (let i = 0; i < 40 && view.session?.step !== 'finished'; i++) view = await relay('press')
+    assert.equal(view.session?.step, 'finished')
+    const admin = await device('admin')
+    await until(() => admin.data.records.length === 2, '管理端讀到接力的得主')
+
+    const res = await admin.app.requestVoid([admin.data.records.at(-1).id], { redraw: true })
+    assert.equal(res.ok, true)
+    const cue = await admin.app.cueRedraw(res.done)
+    assert.deepEqual([cue.kind, cue.title], ['relay', '加碼接力'])
+    view = await (await fetch(`${base}/api/relay`)).json()
+    assert.deepEqual([view.session.step, view.session.done, view.session.giftsLeft], ['order', 1, 1])
+    assert.equal(readFile('settings').flow.activeStepId, 'relay1')
+  } finally {
+    await relay('end').catch(() => {})
+    await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ settings: { flow: before } }) })
+  }
+})
+
+test('作廢並重抽但名單裡已經沒有人可以抽：回報 0 位，不叫人按開始', { timeout: 20000 }, async () => {
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ people: people.slice(0, 5) }) })
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => admin.data.records.length === 5, '五個人全部中獎')
+
+  const res = await admin.app.requestVoid([admin.data.records[0].id], { removePeople: true, redraw: true })
+  assert.equal(res.ok, true)
+  assert.equal(res.removedPeople, 1)
+  const cue = await admin.app.cueRedraw(res.done)
+  assert.deepEqual([cue.kind, cue.count], ['prize', 0])
+})
+
+test('作廢時連不到伺服器：說明結果不確定，不說成「沒有作廢」', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => admin.data.records.length === 5, '第一輪同步到管理端')
+  admin.offline = true
+  const res = await admin.app.requestVoid([admin.data.records[0].id])
+  assert.equal(res.ok, false)
+  assert.match(res.reason, /不確定/)
+  assert.equal(readFile('records').length, 5)
+  admin.offline = false
+})
+
+test('一輪抽完，各裝置的本輪人數都跟著剩餘名額：7 份、上限 5 位 → 5、2', { timeout: 20000 }, async () => {
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [{ id: 'q', name: '加碼獎', gift: '禮券', total: 7, maxDraw: 7 }, ...prizes], settings: { selectedPrizeId: 'q', batch: 5 } }) })
+  const stage = await device('stage')
+  const admin = await device('admin')
+  assert.deepEqual([stage.data.batch, admin.data.batch], [5, 5])
+
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '第一輪寫入')
+  assert.equal(stage.data.batch, 2, '只剩 2 份')
+  await until(() => readFile('settings').batch === 2 && admin.data.batch === 2, '管理端與存檔跟上')
+
+  await drawOnce(admin)
+  await until(() => readFile('records').length === 7, '第二輪只抽 2 位')
+  assert.ok(winnersUnique())
+})
+
+
+test('流程停在還沒選獎項的抽獎環節時按開始：不抽上一個獎項，流程也不跳回去', { timeout: 20000 }, async () => {
+  const before = readFile('settings').flow
+  const first = prizes[0].id
+  const steps = [
+    { id: 's1', kind: 'lottery', title: '', slideAssetIds: [], prizeId: first },
+    { id: 's2', kind: 'lottery', title: '待定的獎項', slideAssetIds: [], prizeId: null },
+  ]
+  await fetch(`${base}/api/state`, {
+    method: 'PATCH',
+    body: JSON.stringify({ settings: { selectedPrizeId: first, flow: { prizesLoaded: true, activeStepId: 's2', slideIndex: 0, steps } } }),
+  })
+  try {
+    const admin = await device('admin')
+    assert.equal(admin.data.flow.activeStepId, 's2')
+    assert.equal(await admin.app.prepareDraw(), false)
+    assert.equal(admin.data.flow.activeStepId, 's2')
+    await wait(150)
+    assert.equal(readFile('settings').flow.activeStepId, 's2')
+  } finally {
+    await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ settings: { flow: before } }) })
+  }
+})
+
+
+test('改了獎項數量馬上按接力抽獎：存檔讓場次的版本號變了，這一下仍然算數', { timeout: 20000 }, async () => {
+  const admin = await device('admin')
+  const relay = () => admin.app.useRelay.getState()
+  try {
+    relayAction({ action: 'start', expect: relayView().version, order: 'relay', zone: null, prizeIds: ['p'] })
+    relay().receive(relayView())
+    assert.equal(relay().view.session.step, 'person')
+    admin.data.savePrizes([{ ...prizes[0], total: 20, maxDraw: 20 }]) // 還沒存檔就按下去
+    assert.equal(await relay().send('press'), true, '這一下要算數')
+    assert.equal(relayView().session.step, 'rolling-person')
+    assert.equal(readFile('prizes')[0].total, 20, '獎項的修改也存進去了')
+  } finally {
+    relayAction({ action: 'reset' })
+  }
 })

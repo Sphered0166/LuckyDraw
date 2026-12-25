@@ -86,3 +86,8 @@ export function defaultSettings() {
 export function defaultRecords() {
   return []
 }
+
+/** 作廢的中獎記錄 */
+export function defaultVoided() {
+  return []
+}

@@ -10,21 +10,13 @@ import { removeAsset, saveAsset } from '../lib/assets'
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { isMultiGift, usedGiftCounts } from '../lib/gifts'
 import { BUILTIN_EFFECT_VIDEOS, resolvePrizeEffect } from '../lib/prizeEffect'
+import { setUnsaved } from '../lib/unsavedGuard'
+import { baseOf, clearStash, dirtyIds, leaveWithDrafts, mergeDrafts, saveEffectOnly, stashedDrafts, toPrize, type PrizeDraft } from '../lib/prizeDrafts'
 import type { Prize, PrizeEffectConfig, PrizeEffectTheme, PrizeVideoMode } from '../store/types'
 
 const MEDALS = ['✧', '♔', '✦', '◇', '◈', '❖']
 
-type Draft = Prize & { usage: number }
-
-/** 草稿 → 可儲存的獎項：去掉統計欄位與首尾空白 */
-function toPrize({ usage: _usage, ...p }: Draft): Prize {
-  return {
-    ...p,
-    name: p.name.trim(),
-    gift: p.gift.trim(),
-    ...(p.giftItems ? { giftItems: p.giftItems.map((item) => ({ ...item, name: item.name.trim() })) } : {}),
-  }
-}
+type Draft = PrizeDraft
 
 function VideoMiniPreview({ src, label }: { src: string | null; label: string }) {
   if (!src) {
@@ -43,7 +35,8 @@ function PrizeEffectEditor({
   onChange,
 }: {
   prize: Draft
-  onChange: (next: PrizeEffectConfig) => void
+  /** 只給要改的那幾項，由儲存的那一邊套在最新儲存的特效上；回傳有沒有存成功。換掉或清除的舊影片也由那一邊在存好之後刪 */
+  onChange: (change: Partial<PrizeEffectConfig>) => boolean
 }) {
   const eff = resolvePrizeEffect(prize)
   const introInputRef = useRef<HTMLInputElement>(null)
@@ -65,9 +58,8 @@ function PrizeEffectEditor({
       ? customBgUrl
       : null
 
-  const patch = (partial: Partial<PrizeEffectConfig>) => {
-    onChange({ ...eff, ...partial })
-  }
+  // 不在這裡和 eff 合併：上傳影片要一段時間，等它完成時 eff 可能已經是舊的
+  const patch = onChange
 
   const handleUpload = async (slot: 'intro' | 'bg', file: File | undefined) => {
     if (!file) return
@@ -79,14 +71,10 @@ function PrizeEffectEditor({
     try {
       const saved = await saveAsset(file)
       if (!saved) throw new Error('影片儲存失敗，請檢查檔案大小或本地服務')
-      const prevId = slot === 'intro' ? eff.introAssetId : eff.bgAssetId
-      if (prevId) void removeAsset(prevId)
-      if (slot === 'intro') {
-        patch({ videoEnabled: true, introMode: 'custom', introAssetId: saved.id, introName: file.name })
-      } else {
-        patch({ videoEnabled: true, bgMode: 'custom', bgAssetId: saved.id, bgName: file.name })
-      }
-      toast(`已上傳${slot === 'intro' ? '開獎片頭' : '動態背景'}影片：${file.name}`)
+      const ok = slot === 'intro'
+        ? patch({ videoEnabled: true, introMode: 'custom', introAssetId: saved.id, introName: file.name })
+        : patch({ videoEnabled: true, bgMode: 'custom', bgAssetId: saved.id, bgName: file.name })
+      if (ok) toast(`已上傳${slot === 'intro' ? '開獎片頭' : '動態背景'}影片：${file.name}`)
     } catch (err) {
       toastError(err instanceof Error ? err.message : '影片上傳失敗')
     } finally {
@@ -96,12 +84,8 @@ function PrizeEffectEditor({
 
   const clearCustom = (slot: 'intro' | 'bg') => {
     if (slot === 'intro') {
-      if (eff.introAssetId) void removeAsset(eff.introAssetId)
-      patch({ introMode: 'builtin', introAssetId: null, introName: '' })
-      toast('已恢復為內建開獎片頭')
-    } else {
-      if (eff.bgAssetId) void removeAsset(eff.bgAssetId)
-      patch({ bgMode: 'builtin', bgAssetId: null, bgName: '' })
+      if (patch({ introMode: 'builtin', introAssetId: null, introName: '' })) toast('已恢復為內建開獎片頭')
+    } else if (patch({ bgMode: 'builtin', bgAssetId: null, bgName: '' })) {
       toast('已恢復為內建動態影片背景')
     }
   }
@@ -264,11 +248,17 @@ export function PrizesSection() {
   const savePrizes = useStore((s) => s.savePrizes)
   const addPrize = useStore((s) => s.addPrize)
   const removePrize = useStore((s) => s.removePrize)
+  const movePrize = useStore((s) => s.movePrize)
   const updateDraw = useStore((s) => s.updateDraw)
   const draw = useStore((s) => s.draw)
   const flow = useStore((s) => s.flow)
 
-  const [drafts, setDrafts] = useState<Draft[]>([])
+  // 上次離開這一頁時內容有問題、沒能儲存的修改：接著改（這段時間被別處改過的獎項不留）
+  const [restored] = useState(() => stashedDrafts(prizes))
+  const [drafts, setDrafts] = useState<Draft[]>(() => mergeDrafts(restored.rows, prizes, baseOf(prizes)))
+  useEffect(() => {
+    if (restored.dropped > 0) toastError(`有 ${restored.dropped} 個獎項在這段時間被改過或刪除，先前沒儲存的修改沒有保留`)
+  }, [restored])
   const [askDelete, setAskDelete] = useState<string | null>(null)
   const [openEffectId, setOpenEffectId] = useState<string | null>(null)
   const [openGiftsId, setOpenGiftsId] = useState<string | null>(null)
@@ -279,33 +269,61 @@ export function PrizesSection() {
     return map
   }, [records])
 
-  /** 上次從 store 同步進來的版本，用來判斷哪些列有未儲存的修改 */
-  const syncedRef = useRef(new Map<string, string>())
+  /** 草稿是從哪一版已儲存的內容改起的，用來分辨哪些欄位是自己改的 */
+  const baseRef = useRef(baseOf(prizes))
 
   // 從 store 同步草稿，儲存後寫回 store。
-  // 還沒儲存的列要保留：否則打到一半按「新增獎項」，或現場剛好開獎，整份獎品清單就沒了。
+  // 自己改過還沒儲存的欄位要保留：否則打到一半按「新增獎項」，或現場剛好開獎，整份獎品清單就沒了。
+  // 其他欄位跟著最新的內容，別的視窗剛存的修改才不會被這一頁蓋回去。
   useEffect(() => {
-    const synced = syncedRef.current
-    syncedRef.current = new Map(prizes.map((p) => [p.id, JSON.stringify(toPrize({ ...p, usage: 0 }))]))
-    setDrafts((rows) =>
-      prizes.map((p) => {
-        const row = rows.find((r) => r.id === p.id)
-        const dirty = !!row && synced.has(p.id) && JSON.stringify(toPrize(row)) !== synced.get(p.id)
-        return { ...(dirty ? { ...row, zones: p.zones } : p), usage: usage[p.id] ?? 0 }
-      }),
-    )
+    const base = baseRef.current
+    baseRef.current = baseOf(prizes)
+    setDrafts((rows) => mergeDrafts(rows, prizes, base, usage))
   }, [prizes, usage])
 
   const patchDraft = (id: string, patch: Partial<Draft>) => {
     setDrafts((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   }
 
-  /** 影片特效開關/上傳即時持久化，避免使用者上傳完影片忘記點右上角儲存 */
-  const updatePrizeEffect = (id: string, nextEffect: PrizeEffectConfig) => {
-    const nextDrafts = drafts.map((r) => (r.id === id ? { ...r, effect: nextEffect } : r))
-    setDrafts(nextDrafts)
-    const res = savePrizes(nextDrafts.map(toPrize))
+  const dirty = useMemo(() => new Set(dirtyIds(drafts, prizes)), [drafts, prizes])
+
+  // 直接關閉視窗時頁面來不及儲存：有沒儲存的修改就先擋下來提醒
+  useEffect(() => {
+    setUnsaved('prizes', dirty.size ? `「獎項設定」有 ${dirty.size} 個獎項的修改還沒儲存。` : null)
+  }, [dirty.size])
+
+  // 沒按儲存就切到別頁：內容沒問題就自動儲存，有問題就留著，回來可以繼續改
+  const latestDrafts = useRef(drafts)
+  latestDrafts.current = drafts
+  useEffect(() => () => {
+    const store = useStore.getState()
+    const res = leaveWithDrafts(latestDrafts.current, baseRef.current, store.prizes, store.savePrizes)
+    if (res.status === 'saved') toast('獎項的修改已自動儲存')
+    if (res.status === 'kept') toastError(`獎項的修改還沒儲存：${res.reason}。回到「獎項設定」修正後再儲存`)
+    // 內容有問題而留著的修改只在這個視窗裡，關閉視窗前一樣要提醒。
+    // 每次現問：那個獎項之後被別處改過或刪掉的話，留著的修改回來時就會放棄，不必再提醒
+    const reason = res.status === 'kept' ? res.reason : null
+    setUnsaved('prizes', reason === null ? null : () => (stashedDrafts(useStore.getState().prizes).rows.length ? `「獎項設定」有修改還沒儲存：${reason}。` : null))
+  }, [])
+
+  const revert = () => {
+    clearStash()
+    setDrafts(prizes.map((p) => ({ ...p, usage: usage[p.id] ?? 0 })))
+    toast('已還原成上次儲存的內容')
+  }
+
+  /**
+   * 影片特效開關/上傳即時持久化，避免使用者上傳完影片忘記點右上角儲存。
+   * 只存這一個獎項的特效：其他獎項改到一半的內容不會被一起存進去。畫面上的特效跟著儲存的內容更新。
+   */
+  const updatePrizeEffect = (id: string, change: Partial<PrizeEffectConfig>) => {
+    const shown = drafts.find((d) => d.id === id)
+    const next = (saved: Prize | undefined) => ({ ...resolvePrizeEffect(saved ?? shown ?? { name: '' }), ...change })
+    const res = saveEffectOnly(useStore.getState().prizes, id, next, savePrizes)
+    // 存好了才刪換掉的舊影片；沒存成功就刪剛上傳的，舊的留著
+    for (const asset of res.drop) void removeAsset(asset)
     if (!res.ok) toastError(res.reason ?? '特效配置儲存失敗')
+    return res.ok
   }
 
   const handleSave = () => {
@@ -314,6 +332,7 @@ export function PrizesSection() {
       toastError(res.reason ?? '儲存失敗')
       return
     }
+    clearStash()
     toast('獎項已儲存')
   }
 
@@ -345,6 +364,16 @@ export function PrizesSection() {
             >
               ＋ 新增獎項
             </button>
+            {dirty.size > 0 && (
+              <>
+                <span role="status" style={{ fontSize: 12.5, color: 'var(--gold)' }}>
+                  有 {dirty.size} 個獎項還沒儲存
+                </span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={revert}>
+                  還原
+                </button>
+              </>
+            )}
             <button type="button" className="btn btn-primary btn-sm" onClick={handleSave}>
               儲存獎項
             </button>
@@ -354,7 +383,7 @@ export function PrizesSection() {
         <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', marginBottom: 16, lineHeight: 1.8 }}>
           這裡只設定獎品本身。每個獎項會自動排進<Link to="/admin/flow" style={{ color: 'var(--gold)' }}>「流程編排」</Link>，
           抽獎順序、抽法、每輪人數，以及要不要先顯示在大螢幕，都在那裡設定。
-          「最大抽出量」是今晚最多抽幾份，預設與獎品數量一致。
+          「最大抽出量」是今晚最多抽幾份，預設與獎品數量一致。↑ ↓ 調整的是這一頁與各個選單裡獎項的排列；抽獎順序與大螢幕上的清單照流程走，要到「流程編排」調整。
         </p>
 
         {drafts.map((p, i) => {
@@ -429,7 +458,16 @@ export function PrizesSection() {
                 </span>
 
                 <div className="prize-row-ops">
-                  <small className="prize-place">{placeOf(p.id)}</small>
+                  <small className="prize-place">
+                    {placeOf(p.id)}
+                    {dirty.has(p.id) && ' · 未儲存'}
+                  </small>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={i === 0} aria-label={`${p.name} 往上移`} title="往上移" onClick={() => movePrize(p.id, -1)}>
+                    ↑
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={i === drafts.length - 1} aria-label={`${p.name} 往下移`} title="往下移" onClick={() => movePrize(p.id, 1)}>
+                    ↓
+                  </button>
                   <button
                     type="button"
                     className={`btn btn-sm ${openGiftsId === p.id ? 'btn-primary' : isMultiGift(p) ? 'btn-outline' : 'btn-ghost'}`}
@@ -470,7 +508,7 @@ export function PrizesSection() {
               {openEffectId === p.id && (
                 <PrizeEffectEditor
                   prize={p}
-                  onChange={(nextEff) => updatePrizeEffect(p.id, nextEff)}
+                  onChange={(change) => updatePrizeEffect(p.id, change)}
                 />
               )}
             </div>

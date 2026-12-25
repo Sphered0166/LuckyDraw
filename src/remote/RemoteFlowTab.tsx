@@ -11,6 +11,7 @@ export function RemoteFlowTab({
   active,
   activeIndex,
   reusableDecks,
+  startLabel,
   prizes,
   prize,
   remaining,
@@ -33,6 +34,8 @@ export function RemoteFlowTab({
   active: FlowStep | null
   activeIndex: number
   reusableDecks: FlowDeck[]
+  /** 還沒進流程時開始按鈕上的字：有抽獎進度時是「接續流程」 */
+  startLabel: string
   prizes: Prize[]
   prize: Prize
   remaining: number
@@ -179,7 +182,7 @@ export function RemoteFlowTab({
             }
             onClick={() => onChangeStep(1)}
           >
-            <span>{active ? '下一環節 →' : '開始流程 →'}</span>
+            <span>{active ? '下一環節 →' : startLabel}</span>
           </button>
         </div>
 
