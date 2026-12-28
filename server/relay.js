@@ -18,7 +18,7 @@ import path from 'node:path'
 import { randomInt, randomUUID } from 'node:crypto'
 import { DATA_DIR, readAll, readJson, writeJson, writeSections } from './store.js'
 import { broadcastRaw } from './sse.js'
-import { canTake, giftPool, inZone, winLimit } from './rules.js'
+import { giftPool, inZone, takersOf, winLimit } from './rules.js'
 
 const FILE = path.join(DATA_DIR, 'relay.json')
 const ORDERS = new Set(['relay', 'list', 'shuffle'])
@@ -39,20 +39,24 @@ export class RelayError extends Error {
 
 const brief = ({ id, name, dept }) => ({ id, name, dept })
 
-/** 目前還能出場的人：在選定分區、未達中獎上限、本場還沒出場或跳過，而且至少有一份他能抽的獎品 */
-function candidates(data, session, gifts = giftPool(data, session.prizeIds)) {
+/** 目前能出場的人與各獎項可以由誰抽：在選定分區、未達中獎上限、本場還沒出場或跳過 */
+function lineup(data, session, gifts) {
   const wins = new Map()
   for (const r of data.records) wins.set(r.person.id, (wins.get(r.person.id) ?? 0) + 1)
   const limit = winLimit(data)
   const out = new Set([...session.history.map((h) => h.person.id), ...session.skipped.map((s) => s.id)])
   const prizes = [...new Set(gifts.map((g) => g.prize))]
-  return data.people.filter(
-    (p) =>
-      (session.zone === null || inZone(p, session.zone)) &&
-      (wins.get(p.id) ?? 0) < limit &&
-      !out.has(p.id) &&
-      prizes.some((prize) => canTake(p, prize)),
+  const free = data.people.filter(
+    (p) => (session.zone === null || inZone(p, session.zone)) && (wins.get(p.id) ?? 0) < limit && !out.has(p.id),
   )
+  return { free, takers: takersOf(data, prizes, free) }
+}
+
+/** 目前還能出場的人：至少有一份他能抽的獎品 */
+function candidates(data, session, gifts = giftPool(data, session.prizeIds)) {
+  const { free, takers } = lineup(data, session, gifts)
+  const lists = [...takers.values()]
+  return free.filter((p) => lists.some((ids) => ids.has(p.id)))
 }
 
 /** 正在台上（等他抽，或正在抽獎品）的人：還符合資格，但不算在等待的隊伍裡 */
@@ -211,9 +215,11 @@ function nextTurn(session, data) {
 }
 
 function giftsForCurrent(session, data) {
-  const person = candidates(data, session).find((p) => p.id === session.current.id)
-  const gifts = person ? giftPool(data, session.prizeIds).filter((g) => canTake(person, g.prize)) : []
-  return { person, gifts }
+  const pool = giftPool(data, session.prizeIds)
+  const { free, takers } = lineup(data, session, pool)
+  const { id } = session.current
+  const gifts = pool.filter((g) => takers.get(g.prize.id).has(id))
+  return { person: gifts.length ? free.find((p) => p.id === id) : undefined, gifts }
 }
 
 const describe = (g) => ({ prizeName: g.prize.name, gift: g.gift })

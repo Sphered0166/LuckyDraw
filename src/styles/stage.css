@@ -109,13 +109,11 @@
   background:
     radial-gradient(ellipse at 50% 46%, #4a1f3052, transparent 66%),
     #08040ec2;
-  backdrop-filter: blur(12px);
   border-color: #ffffff24;
   box-shadow: 0 22px 60px #00000066;
 }
-/* 播放獎項動態影片背景時關閉舞台底層毛玻璃，避免 1080p60 影片每幀觸發全螢幕重算模糊導致掉幀 */
+/* 舞台底色已接近不透明，不另加毛玻璃：滾動時每一幀都要重算整片模糊，會掉幀 */
 .stage-page.has-bg .arena.has-effect-video {
-  backdrop-filter: none;
   background: #0a0612;
 }
 
@@ -367,6 +365,47 @@
   border: 1px solid transparent;
   border-radius: 9px;
 }
+
+.round-gifts { list-style: none; margin: 0 0 6px; padding: 2px 12px 4px 50px; }
+.round-gifts li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 13px; color: var(--muted); }
+.round-gifts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.round-gifts b { flex: none; font-weight: 600; color: #ffe7b8; font-variant-numeric: tabular-nums; }
+
+/* 抽獎結束頁 */
+.stage-ending {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.6vh, 20px);
+  padding: 1vh 0 2vh;
+  text-align: center;
+}
+.stage-ending-mark { flex: none; color: var(--gold); font-size: clamp(24px, 3vw, 52px); line-height: 1; }
+.stage-ending h2 { flex: none; max-width: 100%; margin: 0; font-size: clamp(36px, 5vw, 92px); line-height: 1.2; font-weight: 600; letter-spacing: .08em; color: var(--gold-soft); overflow-wrap: anywhere; }
+.stage-ending p { flex: none; margin: 0; font-size: clamp(16px, 1.5vw, 28px); letter-spacing: 2px; color: var(--muted); }
+.stage-ending-prizes {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  list-style: none;
+  width: min(100%, 1500px);
+  margin: clamp(6px, 2vh, 26px) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  grid-auto-rows: max-content;
+  gap: 14px;
+}
+.stage-ending-prizes[data-many] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px; }
+.stage-ending-prizes li { padding: 14px 20px; border: 1px solid var(--gold-line); border-radius: 14px; background: #1d1632d9; text-align: left; }
+.stage-ending-prizes strong { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; color: var(--gold); font-size: clamp(17px, 1.4vw, 26px); }
+.stage-ending-prizes small { flex: none; font-size: .7em; font-weight: 400; color: var(--muted); }
+.stage-ending-prizes li > span { margin-top: 6px; font-size: clamp(14px, 1.05vw, 20px); line-height: 1.6; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+.stage-ending-prizes[data-many] li { padding: 9px 14px; }
+.stage-ending-prizes[data-many] li > span { -webkit-line-clamp: 2; }
 
 .prize-list-empty { padding: 14px 12px; font-size: 14px; color: var(--muted-dim); }
 
@@ -1276,6 +1315,20 @@ kbd {
 
 .stage-page.phase-rolling .arena:not(.grand-rolling):not(.first-rolling) {
   border-color: #e7c6816b;
+}
+
+/*
+  滾動時外框的呼吸光。只動 opacity，由合成器處理；
+  不要改回對 .arena 做 box-shadow 動畫：那會讓整個舞台（含所有名字卡）每一幀重畫，螢幕更新率越高越卡。
+*/
+.stage-page.phase-rolling .arena:not(.grand-rolling):not(.first-rolling)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 56px #dfb3603d;
+  pointer-events: none;
+  will-change: opacity;
   animation: arena-live 1.8s ease-in-out infinite;
 }
 
@@ -1284,12 +1337,12 @@ kbd {
 }
 
 @keyframes arena-live {
-  0%, 100% { box-shadow: inset 0 1px #ffffff12, 0 18px 52px #08050e42; }
-  50% { box-shadow: inset 0 1px #ffffff12, 0 0 36px #dfb3602e; }
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stage-page.phase-rolling .arena:not(.grand-rolling):not(.first-rolling) { animation: none; }
+  .stage-page.phase-rolling .arena:not(.grand-rolling):not(.first-rolling)::after { animation: none; }
 }
 
 /* ================================================================== */
@@ -1813,26 +1866,22 @@ kbd {
 .stage-page .arena.grand-done .name-wall.winners .avatar {
   border-color: #ff6975;
   box-shadow: 0 0 0 6px #e61e3438, 0 0 52px #ff3348ad, inset 0 0 28px #ff7b7b40;
-  animation: grand-avatar 2.1s ease-in-out infinite;
 }
 .stage-page .arena.first-done .name-wall.winners .avatar {
   border-color: #ffe7a6;
   box-shadow: 0 0 0 5px #f3c4622b, 0 0 42px #f3c46292, inset 0 0 22px #ffe8a634;
-  animation: first-avatar 2.2s ease-in-out infinite;
 }
 
 .stage-page .grand-rolling .name-wall.rolling .avatar {
   border-color: #ff6d79;
   box-shadow: 0 0 0 5px #e61e342e, 0 0 42px #ff33488c, inset 0 0 24px #ff707b33;
-  animation: grand-avatar 1.8s ease-in-out infinite;
 }
 .stage-page .first-rolling .name-wall.rolling .avatar {
   border-color: #ffe3a1;
   box-shadow: 0 0 0 4px #e7bb6b24, 0 0 36px #e7bb6b78, inset 0 0 20px #ffe3a12c;
-  animation: first-avatar 2.0s ease-in-out infinite;
 }
 
-/* 影片開啟時關閉逐幀 box-shadow 動畫，由 GPU 快取靜態陰影保障 60fps 流暢播放 */
+/* 影片開啟時名字卡不做常駐動畫，保障影片流暢播放 */
 .stage-page .arena.has-effect-video .name-wall .avatar {
   animation: none;
 }
@@ -1917,14 +1966,6 @@ kbd {
   35% { opacity: 1; }
   72%, 100% { left: 125%; opacity: 0; }
 }
-@keyframes grand-avatar {
-  0%, 100% { box-shadow: 0 0 0 4px #e61e342b, 0 0 34px #ff2e4678, inset 0 0 20px #ff6e7b2b; }
-  50% { box-shadow: 0 0 0 12px #ff334828, 0 0 62px #ff3348cc, inset 0 0 30px #ff8a804d; }
-}
-@keyframes first-avatar {
-  0%, 100% { box-shadow: 0 0 0 4px #e7bb6b1f, 0 0 30px #e7bb6b66, inset 0 0 18px #e7bb6b24; }
-  50% { box-shadow: 0 0 0 10px #f3c46224, 0 0 54px #f5c768b0, inset 0 0 26px #ffe7a640; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .grand-draw-effects::before,
@@ -1939,11 +1980,7 @@ kbd {
   .reveal-flash,
   .reveal-ring,
   .reveal-crown-orbit,
-  .stage-page .arena.grand-done .name-wall.winners .person::before,
-  .stage-page .arena.grand-done .name-wall.winners .avatar,
-  .stage-page .arena.first-done .name-wall.winners .avatar,
-  .stage-page .grand-rolling .name-wall.rolling .avatar,
-  .stage-page .first-rolling .name-wall.rolling .avatar { animation: none; }
+  .stage-page .arena.grand-done .name-wall.winners .person::before { animation: none; }
   .grand-intro,
   .first-intro { display: none; }
 }
@@ -1974,6 +2011,7 @@ kbd {
   }
 
   .prize-option .medal,
+  .round-gifts,
   .prize-option .quota {
     display: none;
   }

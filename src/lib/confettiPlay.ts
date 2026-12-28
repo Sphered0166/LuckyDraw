@@ -21,3 +21,15 @@ export function shouldPlayConfetti({
 }): boolean {
   return enabled && !reducedMotion && fireKey > 0 && fireKey !== playedKey
 }
+
+/** 粒子的速度與重力是以每秒 60 幀調的 */
+const STEP_MS = 1000 / 60
+
+/**
+ * 距離上一幀等於幾個 1/60 秒，粒子的移動量要乘上它。
+ * 用固定步數的話，144Hz 螢幕上彩帶會快 2.4 倍，掉一幀就頓一下。
+ * 視窗被切走再回來時最多補 3 步，避免粒子瞬間跳走。
+ */
+export function frameSteps(now: number, last: number): number {
+  return last > 0 ? Math.min(3, Math.max(0, (now - last) / STEP_MS)) : 1
+}

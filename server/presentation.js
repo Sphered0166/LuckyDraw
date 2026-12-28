@@ -96,7 +96,7 @@ export async function handleDisplayTarget(req, res) {
       const { settings, prizes } = readAll()
       const flow = settings.flow
       const active = findFlowStep(flow, prizes, flow?.activeStepId)
-      if (flow?.activeStepId && !['lottery', 'relay'].includes(active?.kind)) {
+      if (flow?.activeStepId && !['lottery', 'relay', 'ending'].includes(active?.kind)) {
         const saved = writeSections({ settings: { flow: { ...flow, activeStepId: null, slideIndex: 0 } } })
         broadcastEvent('flow-changed', saved.rev)
       }

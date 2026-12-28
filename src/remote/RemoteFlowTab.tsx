@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { nativePageOf, startIndexOf, stepTitle } from '../lib/flow'
+import { advanceLabel, nativePageOf, startIndexOf, stepTitle } from '../lib/flow'
 import { giftLabel, winnerText } from '../lib/gifts'
 import { useStore } from '../store/useStore'
 import { relayStatus, relaySummary, useRelay } from '../store/relay'
@@ -87,6 +87,8 @@ export function RemoteFlowTab({
                 ? `接力抽獎 · ${relay?.title ?? '已收起'}${relay ? ` · 已抽 ${relay.done} 人` : ''}`
               : active?.kind === 'interlude'
                 ? '過場畫面'
+              : active?.kind === 'ending'
+                ? '抽獎結束頁'
                 : `${prize.name} · ${giftLabel(prize)} · 剩餘 ${remaining} 名`}
         </div>
 
@@ -182,7 +184,7 @@ export function RemoteFlowTab({
             }
             onClick={() => onChangeStep(1)}
           >
-            <span>{active ? '下一環節 →' : startLabel}</span>
+            <span>{active ? advanceLabel(flow.steps[activeIndex + 1]) : startLabel}</span>
           </button>
         </div>
 
@@ -228,7 +230,7 @@ export function RemoteFlowTab({
                 <li key={step.id} className={`remote-step-item${isCurrent ? ' active' : ''}`}>
                   <span className="remote-step-index">{String(index + 1).padStart(2, '0')}</span>
                   <span className="remote-step-kind">
-                    {step.kind === 'slides' ? 'PPT' : step.kind === 'lottery' ? '抽獎' : step.kind === 'relay' ? '接力' : '過場'}
+                    {step.kind === 'slides' ? 'PPT' : step.kind === 'lottery' ? '抽獎' : step.kind === 'relay' ? '接力' : step.kind === 'ending' ? '結束' : '過場'}
                   </span>
                   <div className="remote-step-main">
                     <strong>{stepTitle(step, prizes)}</strong>
@@ -241,7 +243,7 @@ export function RemoteFlowTab({
                           ? prizeName
                           : step.kind === 'relay'
                             ? `${relayStatus(sessions.find((s) => s.stepId === step.id), relay?.stepId === step.id)} · ${relaySummary(step.relay, prizes)}`
-                            : '過場頁'}
+                            : step.kind === 'ending' ? '抽獎結束頁' : '過場頁'}
                     </small>
                   </div>
                   <button

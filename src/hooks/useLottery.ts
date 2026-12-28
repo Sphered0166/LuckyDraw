@@ -1,25 +1,21 @@
 import { useMemo } from 'react'
-import { eligiblePeople } from '../lib/zones'
+import { prizePool } from '../lib/prizePool'
 import { activeFlowStep, isDrawStep, stepPrizeIds, stepTitle, unplacedPrizes } from '../lib/flow'
-import { giftLabel } from '../lib/gifts'
+import { giftLabel, type GiftProgress } from '../lib/gifts'
 import { cueFlowStep, selectPrize } from '../lib/flowCue'
 import { isOpenRelay, ORDER_LABELS, useRelay } from '../store/relay'
-import { useStore, usedCount, winCountMap, prizeLimit } from '../store/useStore'
+import { drawableCount, giftOnTurn, useStore, usedCount, prizeLimit, type BatchScope } from '../store/useStore'
 import type { FlowStep, Person, Prize } from '../store/types'
 
 /**
- * 抽獎池：分區符合該獎項、且未達中獎次數上限的人；傳 null 代表不限獎項（整場統計用）。
+ * 抽獎池（規則見 lib/prizePool）；傳 null 代表不限獎項（整場統計用）。
  * useMemo 保證引用穩定，避免定時器被反覆重建
  */
 export function usePool(prize: Prize | null): Person[] {
   const people = useStore((s) => s.people)
   const records = useStore((s) => s.records)
   const maxWins = useStore((s) => s.draw.maxWinsPerPerson)
-  return useMemo(() => {
-    const counts = winCountMap(records)
-    const limit = Math.max(1, maxWins)
-    return eligiblePeople(people, prize).filter((p) => (counts.get(p.id) ?? 0) < limit)
-  }, [people, records, maxWins, prize])
+  return useMemo(() => prizePool(people, records, maxWins, prize), [people, records, maxWins, prize])
 }
 
 export function useCurrentPrize(): Prize {
@@ -43,20 +39,29 @@ export function useUsedCount(prizeId: string): number {
   return counts[prizeId] ?? 0
 }
 
-/**
- * 本輪實際可抽人數 —— 同時受「設定人數 / 獎項剩餘名額 / 抽獎池」三重限制。
- * 獎項剩餘名額按 min(獎品數量, 最大抽出量) 計算。
- */
+/** 計算名額要用到的資料；逐項訂閱，改音效之類不相干的設定時不會重算 */
+function useDrawScope(): BatchScope {
+  const prizes = useStore((s) => s.prizes)
+  const records = useStore((s) => s.records)
+  const people = useStore((s) => s.people)
+  const draw = useStore((s) => s.draw)
+  const flow = useStore((s) => s.flow)
+  return useMemo(() => ({ prizes, records, people, draw, flow }), [prizes, records, people, draw, flow])
+}
+
+/** 本輪實際可抽人數：設定的人數，且不超過下一輪最多能抽的人數（見 drawableCount） */
 export function useEffectiveBatch(): number {
   const batch = useStore((s) => s.batch)
-  const records = useStore((s) => s.records)
-  const prize = useCurrentPrize()
-  const pool = usePool(prize)
-  return useMemo(() => {
-    const used = records.filter((r) => r.prizeId === prize.id).length
-    const remaining = Math.max(0, prizeLimit(prize) - used)
-    return Math.max(0, Math.min(batch, remaining, pool.length))
-  }, [batch, records, pool, prize])
+  const scope = useDrawScope()
+  const { id } = useCurrentPrize()
+  return useMemo(() => Math.max(0, Math.min(batch, drawableCount(scope, id))), [batch, scope, id])
+}
+
+/** 「每種獎品分開抽」時現在輪到的那一種獎品 */
+export function useGiftOnTurn(): GiftProgress | null {
+  const scope = useDrawScope()
+  const { id } = useCurrentPrize()
+  return useMemo(() => giftOnTurn(scope, id), [scope, id])
 }
 
 /** 可以抽的項目：流程裡的抽獎環節，後面接還沒排進流程的獎項 */

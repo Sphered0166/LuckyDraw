@@ -155,7 +155,7 @@ test('特效沒存成功：舊影片留著，剛上傳的那個檔案才是要�
   assert.deepEqual([gone.ok, gone.drop], [false, ['new.mp4']])
 })
 
-test('獎項可以上下移動；到頭就不動，流程的順序不受影響，改到一半的內容跟著走', () => {
+test('獎項可以上下移動；到頭就不動，沒排進流程的獎項不影響流程，改到一半的內容跟著走', () => {
   s().applyRemote({ prizes: [...prizes, { id: 'c', name: '加碼獎', gift: '紅包', total: 3, maxDraw: 3 }] })
   const steps = s().flow.steps.map((x) => x.id)
   assert.equal(s().movePrize('c', -1), true)

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { shouldPlayConfetti } from '../lib/confettiPlay'
+import { frameSteps, shouldPlayConfetti } from '../lib/confettiPlay'
 
 export type ConfettiTier = 'normal' | 'first' | 'grand'
 
@@ -413,8 +413,11 @@ export function Confetti({
           ? (videoActive ? 2600 : 3800)
           : 3400
 
+    let last = 0
     const frame = (now: number) => {
       if (start === 0) start = now
+      const k = frameSteps(now, last)
+      last = now
       const elapsed = now - start
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, canvas.width, canvas.height)
@@ -430,13 +433,13 @@ export function Confetti({
         const life = Math.max(0, 1 - age / p.ttl)
         if (life <= 0 || p.y > H + 50) continue
 
-        p.vy += p.gravity
-        p.vx *= p.drag
-        p.vy *= p.drag
-        p.x += p.vx
-        p.y += p.vy
-        p.rot += p.vr
-        p.tilt += p.vtilt
+        const drag = p.drag ** k
+        p.vy = (p.vy + p.gravity * k) * drag
+        p.vx *= drag
+        p.x += p.vx * k
+        p.y += p.vy * k
+        p.rot += p.vr * k
+        p.tilt += p.vtilt * k
         pendingOrAlive++
 
         const alpha = life < 0.3 ? life / 0.3 : 1

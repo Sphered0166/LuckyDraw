@@ -3,7 +3,8 @@
  * 確認框、提示訊息與資料的讀寫都由呼叫的頁面傳進來，這裡只決定步驟，方便單獨測試。
  */
 
-import type { Person, RosterSettings } from '../store/types'
+import type { Person, RosterSettings, WinRecord } from '../store/types'
+import { isSamplePerson } from './sampleRoster.ts'
 import { mergeEdit, relayBlocksIdChange, type PersonInput, type PersonResult } from './roster.ts'
 
 /** 頁面上的確認框與提示 */
@@ -24,6 +25,51 @@ export async function addDemoPeople(count: number, load: () => void, { ask, info
   load()
   info('已追加 300 位示範資料')
   return true
+}
+
+/**
+ * 一鍵刪除示範名單，不必先去清中獎記錄：試抽時中過獎的示範人員，記錄一併作廢、名額退回。
+ * 正式人員與他們的中獎記錄都不動。只有要作廢記錄時才先確認——沒中獎的示範資料隨時可以再載入。
+ * 回傳實際刪除幾位
+ */
+export async function removeDemoPeople(
+  { people, records, voidWins, removePeople }: {
+    people: readonly Person[]
+    records: readonly WinRecord[]
+    /** 作廢記錄並把這些人移出名單 */
+    voidWins: (recordIds: readonly string[]) => Promise<{ ok: true; removedPeople: number } | { ok: false; reason: string }>
+    removePeople: (ids: readonly string[]) => number
+  },
+  { ask, info, error }: PageTools,
+): Promise<number> {
+  const samples = people.filter(isSamplePerson)
+  if (!samples.length) {
+    info('名單裡沒有示範資料')
+    return 0
+  }
+  const ids = new Set(samples.map((p) => p.id))
+  const wins = records.filter((r) => ids.has(r.person.id))
+  let removed = 0
+  if (wins.length) {
+    const winners = new Set(wins.map((r) => r.person.id)).size
+    const ok = await ask({
+      title: `刪除 ${samples.length} 位示範資料？`,
+      message: `其中 ${winners} 位在試抽時中過獎，他們的 ${wins.length} 筆中獎記錄會一併作廢，獎品名額退回。正式人員和他們的中獎記錄不受影響。`,
+      confirmText: '刪除示範名單',
+      danger: true,
+    })
+    if (!ok) return 0
+    const res = await voidWins(wins.map((r) => r.id))
+    if (!res.ok) {
+      error(res.reason)
+      return 0
+    }
+    removed = res.removedPeople
+  }
+  removed += removePeople([...ids])
+  if (removed < samples.length) error(`已刪除 ${removed} 位示範資料，還有 ${samples.length - removed} 位沒有刪除，請再按一次`)
+  else info(`已刪除 ${removed} 位示範資料${wins.length ? `，作廢 ${wins.length} 筆試抽的中獎記錄` : ''}`)
+  return removed
 }
 
 /**

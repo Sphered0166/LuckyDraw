@@ -1264,3 +1264,16 @@
   background: linear-gradient(90deg, #d79c45, #f9dc98);
   transition: width 0.2s ease;
 }
+
+/* 匯入前的讀取預覽 */
+.import-preview {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--gold-line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.import-preview span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.import-preview small { color: var(--muted-dim); }

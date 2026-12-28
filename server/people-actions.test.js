@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import test, { beforeEach } from 'node:test'
 import { build } from 'esbuild'
-import { addDemoPeople, removeListedPeople, removeOnePerson, submitPersonEdit } from '../src/lib/peopleActions.ts'
+import { addDemoPeople, removeDemoPeople, removeListedPeople, removeOnePerson, submitPersonEdit } from '../src/lib/peopleActions.ts'
 
 const out = await build({
   entryPoints: [path.resolve(import.meta.dirname, '../src/store/useStore.ts')],
@@ -191,4 +191,45 @@ test('修改資料：視窗開著的期間他被別的視窗移除了，說明�
   const res = await submitPersonEdit(people[0], { name: '王曉明', dept: '研發部', id: '001' }, deps)
   assert.equal(res.ok, false)
   assert.match(res.reason, /找不到/)
+})
+
+/* ---------------- 一鍵刪除示範名單 ---------------- */
+
+const demo = { id: '0001', name: '陳子涵', dept: '市場部' }
+const demo2 = { id: '0002', name: '林子涵', dept: '研發部' }
+const removeDemo = (tools, voidWins = async (list) => {
+  const res = s().voidRecords(list, { removePeople: true })
+  return res.ok ? { ok: true, removedPeople: res.removedPeople } : res
+}) => removeDemoPeople({ people: s().people, records: s().records, voidWins, removePeople: s().removePeople }, tools)
+
+test('刪除示範名單：沒有人中過獎時按一下就刪除，正式人員不動', async () => {
+  s().applyRemote({ people: [...people, demo, demo2] })
+  const { log, tools } = page()
+  assert.equal(await removeDemo(tools), 2)
+  assert.deepEqual(ids(), ['001', '002', '003'])
+  assert.equal(log.asked.length, 0)
+  assert.equal(await removeDemo(tools), 0)
+  assert.deepEqual(log.info, ['已刪除 2 位示範資料', '名單裡沒有示範資料'])
+})
+
+test('刪除示範名單：試抽中過獎的先確認，記錄一併作廢；正式人員的中獎記錄保留', async () => {
+  s().applyRemote({ people: [...people, demo, demo2], records: [win('r1', people[2]), win('r2', demo), win('r3', demo)] })
+  const no = page(false)
+  assert.equal(await removeDemo(no.tools), 0)
+  assert.equal(s().people.length, 5)
+  assert.equal(s().records.length, 3)
+  assert.match(no.log.asked[0].message, /1 位.*2 筆/)
+
+  assert.equal(await removeDemo(page().tools), 2)
+  assert.deepEqual(ids(), ['001', '002', '003'])
+  assert.deepEqual(s().records.map((r) => r.id), ['r1'])
+  assert.deepEqual(s().voided.map((r) => r.id), ['r2', 'r3'])
+})
+
+test('刪除示範名單：作廢失敗（例如正在抽獎）時什麼都不刪，說明原因', async () => {
+  s().applyRemote({ people: [...people, demo, demo2], records: [win('r2', demo)] })
+  const { log, tools } = page()
+  assert.equal(await removeDemo(tools, async () => ({ ok: false, reason: '抽獎進行中' })), 0)
+  assert.equal(s().people.length, 5)
+  assert.deepEqual(log.error, ['抽獎進行中'])
 })

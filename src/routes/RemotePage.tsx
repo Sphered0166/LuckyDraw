@@ -251,6 +251,8 @@ function RemoteController({ deviceId }: { deviceId: string }) {
       ? 'PPT 放映'
       : active?.kind === 'interlude'
         ? '過場畫面'
+      : active?.kind === 'ending'
+        ? '抽獎結束'
         : phase === 'done'
           ? '已揭曉'
           : stageOnline

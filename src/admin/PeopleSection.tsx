@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react'
 import { useStore, winnerIds } from '../store/useStore'
 import { peopleToCsv, saveCsv } from '../lib/csv'
 import { activeZoneFilter, editZones, inZone, listZones, suspectedDuplicates, zoneLabel, type ZoneEdit } from '../lib/zones'
-import { isSamplePerson, removableSamples } from '../lib/sampleRoster'
-import { addDemoPeople, removeListedPeople, removeOnePerson, type PageTools } from '../lib/peopleActions'
+import { isSamplePerson } from '../lib/sampleRoster'
+import { addDemoPeople, removeDemoPeople, removeListedPeople, removeOnePerson, type PageTools } from '../lib/peopleActions'
+import { requestVoid } from '../lib/voidRequest'
 import { toast, toastError } from '../components/Toast'
 import { ConfirmDialog, askConfirm } from '../components/ConfirmDialog'
 import { Section } from './ui'
@@ -49,9 +50,8 @@ export function PeopleSection() {
   })
 
   const winners = useMemo(() => winnerIds(records), [records])
-  /** 示範資料：可以直接移除的，以及已經有中獎記錄、要先作廢才能移除的人數 */
-  const samples = useMemo(() => removableSamples(people, records), [people, records])
-  const sampleWinners = useMemo(() => people.filter(isSamplePerson).length - samples.length, [people, samples])
+  const sampleCount = useMemo(() => people.filter(isSamplePerson).length, [people])
+  const [removingDemo, setRemovingDemo] = useState(false)
 
   const suspects = useMemo(() => suspectedDuplicates(people, roster.hasDept), [people, roster.hasDept])
   const showSuspects = onlySuspects && suspects.size > 0
@@ -81,6 +81,14 @@ export function PeopleSection() {
 
   // 這幾個按鈕的確認與擋下的規則在 lib/peopleActions（有自動化測試）
   const addDemo = () => addDemoPeople(people.length, () => loadDemo(false), PAGE)
+  const removeDemo = async () => {
+    setRemovingDemo(true)
+    try {
+      await removeDemoPeople({ people, records, removePeople, voidWins: (ids) => requestVoid(ids, { removePeople: true }) }, PAGE)
+    } finally {
+      setRemovingDemo(false)
+    }
+  }
   const removeOne = (p: (typeof people)[number]) => removeOnePerson(p, { roster, won: winners.has(p.id), remove: removePerson }, PAGE)
   const removeListed = () => removeListedPeople(filtered, winners, removePeople, PAGE)
   const searchFields = ['姓名', roster.hasDept && '部門', roster.hasId && '工號'].filter(Boolean).join(' / ')
@@ -89,27 +97,21 @@ export function PeopleSection() {
 
   return (
     <>
-      {samples.length + sampleWinners > 0 && (
+      {sampleCount > 0 && (
         <div className="notice" role="status">
           <span>✦</span>
           <div>
-            <strong>名單裡有 {samples.length + sampleWinners} 位示範資料。</strong>
+            <strong>名單裡有 {sampleCount} 位示範資料。</strong>
             它們只是讓你試用，正式抽獎前請移除，否則會被抽到；在下方匯入正式名單時也可以一併移除。
-            {samples.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                style={{ marginLeft: 8 }}
-                onClick={() => toast(`已移除 ${removePeople(samples.map((p) => p.id))} 位示範資料`)}
-              >
-                移除 {samples.length} 位示範資料
-              </button>
-            )}
-            {sampleWinners > 0 && (
-              <div className="gift-warn">
-                其中 {sampleWinners} 位已有中獎記錄，要先到「中獎記錄」作廢或清空，才能移除。
-              </div>
-            )}
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ marginLeft: 8 }}
+              disabled={removingDemo}
+              onClick={() => void removeDemo()}
+            >
+              刪除示範名單
+            </button>
           </div>
         </div>
       )}
@@ -128,6 +130,15 @@ export function PeopleSection() {
               onClick={() => void addDemo()}
             >
               ✦ 載入示範名單
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={!sampleCount || removingDemo}
+              title={sampleCount ? '只刪除示範資料，正式名單不受影響' : '名單裡沒有示範資料'}
+              onClick={() => void removeDemo()}
+            >
+              ✕ 刪除示範名單{sampleCount > 0 && `（${sampleCount} 位）`}
             </button>
             <button
               type="button"

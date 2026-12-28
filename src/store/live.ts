@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { Phase, SfxKey, Winner } from './types'
-import { CLIENT_ID, useStore, deptCoverageOn, drawPool, prizeLimit } from './useStore'
+import { CLIENT_ID, useStore, deptCoverageOn, drawableCount, drawPool } from './useStore'
 import { playSfx } from '../lib/audio'
 import { toastError } from '../components/Toast'
 import { isHostClient } from '../lib/api'
@@ -372,11 +372,10 @@ export const useLive = create<LiveStore>((set, get) => {
       return
     }
 
-    const remaining = Math.max(0, prizeLimit(prize) - data.records.filter((r) => r.prizeId === prize.id).length)
     const pool = drawPool(data, prize)
     // 人數可能是遙控裝置報來的：不超過這台電腦上設定的每輪上限
     const batchMax = Math.max(1, Math.floor(data.draw.batchMax) || 1)
-    const n = Math.max(0, Math.min(Math.floor(snap.batch), batchMax, remaining, pool.length))
+    const n = Math.max(0, Math.min(Math.floor(snap.batch), batchMax, drawableCount(data, prize.id)))
     if (n <= 0) {
       publish({ phase: 'idle', winners: [] })
       return
@@ -576,8 +575,7 @@ export const useLive = create<LiveStore>((set, get) => {
       const prize = data.prizes.find((p) => p.id === data.selectedPrizeId) ?? data.prizes[0]
       if (!prize) return
 
-      const remaining = Math.max(0, prizeLimit(prize) - data.records.filter((r) => r.prizeId === prize.id).length)
-      const n = Math.min(data.batch, remaining, drawPool(data, prize).length)
+      const n = Math.min(data.batch, drawableCount(data, prize.id))
       if (n <= 0) return
 
       // 由發起方作為 owner 執行開獎，避免多端重複落庫。

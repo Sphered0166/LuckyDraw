@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
-import { parsePeople } from '../lib/csv'
+import { parsePeople, readRows } from '../lib/csv'
 import { listZones } from '../lib/zones'
 import { useZoneRenamed } from './zoneRenamed'
 import { COLUMN_LABELS, rosterColumns } from '../lib/roster'
@@ -57,6 +57,9 @@ export function PeopleImportCard() {
     ? `有工號比對工號，沒有工號比對姓名${roster.hasDept ? '與部門' : ''}`
     : `比對姓名${roster.hasDept ? '與部門' : ''}`
 
+  /** 匯入前先給人看會讀成什麼：用空格間隔時，姓名與部門的分界可能和想的不同 */
+  const preview = useMemo(() => (raw.trim() ? readRows(raw, { id: roster.hasId, dept: roster.hasDept }).rows : null), [raw, roster.hasId, roster.hasDept])
+
   const runImport = () => {
     const { base, removed } = rosterBeforeImport(people, records, mode)
     const result = parsePeople(raw, base, { zone, replaceZones: zonesFromFile, fields: { id: roster.hasId, dept: roster.hasDept }, knownZones: zones })
@@ -105,7 +108,7 @@ export function PeopleImportCard() {
   return (
     <Section
       title="匯入參與名單"
-      sub={`每行一人：${labels.join(',')}${optional.length ? `（${optional.join('和')}可省略）` : ''}；要匯入分區請加表頭`}
+      sub={`${optional.length ? '每行一人' : '每行一人，也可以同一行用空格隔開多人'}：${labels.join(' ')}，用空格或逗號間隔${optional.length ? `（${optional.join('和')}可省略）` : ''}；要匯入分區請加表頭`}
       actions={
         <>
           <input
@@ -131,6 +134,18 @@ export function PeopleImportCard() {
         aria-label="名單內容"
         placeholder={[`${labels.join(',')},分區`, ...SAMPLE_ROWS.map((row) => [...columns.map((c) => row[c]), row.zone].join(','))].join('\n')}
       />
+      {preview && (
+        <div className="import-preview" role="status">
+          <strong>讀到 {preview.length} 人</strong>
+          {preview.slice(0, 3).map((row, i) => (
+            <span key={i}>
+              {columns.map((c) => `${COLUMN_LABELS[c]}：${row[c] || '—'}`).join('　')}
+              {row.zones.length > 0 && `　分區：${row.zones.join('、')}`}
+            </span>
+          ))}
+          {preview.length > 3 && <small>只列出前 3 位</small>}
+        </div>
+      )}
       <div className="row" style={{ marginBottom: 12 }}>
         <span style={{ fontSize: 13.5 }}>這份名單屬於</span>
         <select aria-label="匯入到哪個分區" value={zone} onChange={(e) => setImportZone(e.target.value)} style={{ maxWidth: 300 }}>
@@ -168,8 +183,8 @@ export function PeopleImportCard() {
           {mode === 'replace' ? '取代名單' : '新增名單'}
         </button>
         <span className="hint" style={{ fontSize: 12.5, color: 'var(--muted-dim)' }}>
-          自動識別 UTF-8 / Big5 / GBK / UTF-16 編碼，Excel 另存為 CSV 可直接匯入；支援逗號 / 全形逗號 /
-          Tab 分隔，帶表頭會自動識別列順序；同一人不會重複加入：{identity}。
+          自動識別 UTF-8 / Big5 / GBK / UTF-16 編碼，Excel 另存為 CSV 可直接匯入；支援空格 / 逗號 / 全形逗號 /
+          Tab 分隔，帶表頭會自動識別列順序；姓名或部門本身有空格時請用逗號分隔；同一人不會重複加入：{identity}。
           檔案有「分區」欄時一併匯入，多個分區用「、」隔開，新的分區會自動加進分區清單；和已有分區只差大小寫或全半形的，算同一個分區。
         </span>
       </div>

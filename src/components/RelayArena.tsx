@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
 import { ORDER_LABELS, useRelay, type RelaySession } from '../store/relay'
 import { useDrawItems } from '../hooks/useLottery'
-import { startIndexOf } from '../lib/flow'
+import { advanceLabel, startIndexOf } from '../lib/flow'
 import { cueFlowStep } from '../lib/flowCue'
 import { effectivePrizeTier } from '../lib/prizeEffect'
 import { playSfx } from '../lib/audio'
@@ -222,7 +222,7 @@ export function RelayArena({ session }: { session: RelaySession }) {
         )}
         {session.step === 'finished' && (
           next
-            ? <button type="button" className="btn btn-outline" onClick={() => void cueFlowStep(next.id, startIndexOf(next))}>下一環節 →</button>
+            ? <button type="button" className="btn btn-outline" onClick={() => void cueFlowStep(next.id, startIndexOf(next))}>{advanceLabel(next)}</button>
             : <button type="button" className="btn btn-outline" onClick={() => void (session.stepId ? cueFlowStep(null) : send('end'))}>結束本場</button>
         )}
         <div className="shortcut">

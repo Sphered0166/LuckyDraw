@@ -21,13 +21,24 @@ export function activeFlowStep(flow: EventFlow): FlowStep | null {
 /* 獎項環節：獎項設定管「有什麼獎」，流程管「怎麼抽、何時抽、要不要先顯示」     */
 /* ------------------------------------------------------------------ */
 
-/** 抽法：一般抽獎，或接力抽獎的其中一種出場順序 */
-export type DrawMethod = 'normal' | RelayOrder
+/** 抽法：一般抽獎、每種獎品分開抽，或接力抽獎的其中一種出場順序 */
+export type DrawMethod = 'normal' | 'each' | RelayOrder
 
 /** 獎項對應的抽獎環節；id 由獎項推得，多個視窗各自補排時才會一致 */
 export function prizeStep(prizeId: string, id = `prize-${prizeId}`): FlowStep {
   return { id, title: '', kind: 'lottery', slideAssetIds: [], sourcePages: [], pptxAssetId: null, nativePlayback: false, startSlideIndex: 0, prizeId }
 }
+
+/** 抽獎結束頁。id 固定，多個視窗各自補上時才會是同一步（伺服器 flow-steps.js 也認得這個 id） */
+export const ENDING_STEP_ID = 'ending'
+export const DEFAULT_ENDING_TITLE = '抽獎圓滿結束'
+
+export function endingStep(): FlowStep {
+  return { ...prizeStep('', ENDING_STEP_ID), kind: 'ending', prizeId: null }
+}
+
+/** 推進到這一步的按鈕文字 */
+export const advanceLabel = (next: FlowStep | null | undefined): string => (next?.kind === 'ending' ? '結束抽獎 →' : '下一環節 →')
 
 export const isDrawStep = (step: FlowStep | null | undefined): boolean => step?.kind === 'lottery' || step?.kind === 'relay'
 
@@ -38,6 +49,7 @@ export function stepPrizeIds(step: FlowStep): string[] {
 
 /** 環節名稱：沒有另外取名時直接用獎項名稱，獎項改名會跟著變 */
 export function stepTitle(step: FlowStep, prizes: readonly Prize[]): string {
+  if (step.kind === 'ending') return step.title.trim() || DEFAULT_ENDING_TITLE
   if (step.title.trim() || !isDrawStep(step)) return step.title
   const ids = stepPrizeIds(step)
   return prizes.filter((p) => ids.includes(p.id)).map((p) => p.name).join('、') || (step.kind === 'relay' ? '接力抽獎' : '未選擇獎項')
@@ -52,6 +64,51 @@ export function stepOfPrize(flow: EventFlow, prizeId: string): FlowStep | null {
 export function unplacedPrizes(flow: EventFlow, prizes: readonly Prize[]): Prize[] {
   const placed = new Set(flow.steps.flatMap(stepPrizeIds))
   return prizes.filter((p) => !placed.has(p.id))
+}
+
+/**
+ * 流程是不是由小獎抽到大獎（預設的方向）。獎項清單由大獎排到小獎，
+ * 所以看清單最前面與最後面的獎項誰先抽；主持人改成先抽大獎時，新的獎項也要順著那個方向排。
+ */
+function smallFirst(steps: readonly FlowStep[], prizes: readonly Prize[]): boolean {
+  const at = prizes.map((p) => steps.findIndex((s) => stepPrizeIds(s).includes(p.id))).filter((i) => i >= 0)
+  return at.length < 2 || at[0] >= at[at.length - 1]
+}
+
+/**
+ * 把獎項的環節放進流程，位置照獎項清單的順序，不是一律排在最後——排在最後就會在特等獎之後才抽。
+ * 流程已經走過的部分不插入，否則按「下一環節」永遠輪不到它。
+ */
+export function placePrizeStep(flow: EventFlow, prizes: readonly Prize[], step: FlowStep): EventFlow {
+  const { steps } = flow
+  const rank = prizes.findIndex((p) => p.id === step.prizeId)
+  const at = (p: Prize) => steps.findIndex((s) => stepPrizeIds(s).includes(p.id))
+  const bigger = prizes.slice(0, Math.max(0, rank)).reverse().map(at).find((i) => i >= 0)
+  const smaller = prizes.slice(rank + 1).map(at).find((i) => i >= 0)
+  let index = steps.length
+  if (rank >= 0 && smallFirst(steps, prizes)) index = bigger ?? (smaller === undefined ? index : smaller + 1)
+  else if (rank >= 0) index = bigger === undefined ? smaller ?? index : bigger + 1
+  const active = steps.findIndex((s) => s.id === flow.activeStepId)
+  return insertStepAt(flow, Math.max(index, active + 1), step)
+}
+
+/**
+ * 獎項清單裡相鄰的兩個獎項對調時，流程跟著對調。
+ * 只在這兩步還是照清單順序、緊鄰著、都還沒輪到時才動；主持人自己排過或中間插了 PPT 的維持原樣。
+ * @param prizes 對調之前的獎項清單，big 排在 small 前面
+ */
+export function swapPrizeSteps(flow: EventFlow, prizes: readonly Prize[], big: string, small: string): EventFlow {
+  const { steps } = flow
+  const only = (id: string) => {
+    const found = steps.flatMap((s, i) => (stepPrizeIds(s).includes(id) ? [i] : []))
+    return found.length === 1 && stepPrizeIds(steps[found[0]]).length === 1 ? found[0] : -1
+  }
+  const [first, second] = smallFirst(steps, prizes) ? [only(small), only(big)] : [only(big), only(small)]
+  const active = steps.findIndex((s) => s.id === flow.activeStepId)
+  if (first < 0 || second !== first + 1 || first <= active) return flow
+  const next = [...steps]
+  ;[next[first], next[second]] = [next[second], next[first]]
+  return { ...flow, steps: next }
 }
 
 /** 取出獎項目前的環節，準備放到新位置；正在進行的環節不能移動，回傳 null 代表要另外新增一步 */
@@ -88,13 +145,14 @@ export function setDrawMethod(flow: EventFlow, stepId: string, method: DrawMetho
   const target = flow.steps.find((s) => s.id === stepId)
   if (!target || !isDrawStep(target)) return flow
   const ids = stepPrizeIds(target)
-  const { relay, batch: _batch, ...rest } = target
-  if (method !== 'normal') {
+  const { relay, batch: _batch, eachGift: _each, ...rest } = target
+  if (method !== 'normal' && method !== 'each') {
     const next: FlowStep = { ...rest, kind: 'relay', prizeId: null, relay: { order: method, zone: relay?.zone ?? null, prizeIds: ids } }
     return { ...flow, steps: flow.steps.map((s) => (s.id === stepId ? next : s)) }
   }
-  if (target.kind === 'lottery') return flow
-  const steps = flow.steps.map((s): FlowStep => (s.id === stepId ? { ...rest, kind: 'lottery', prizeId: ids[0] ?? null } : s))
+  if (target.kind === 'lottery' && !!target.eachGift === (method === 'each')) return flow
+  const next: FlowStep = { ...rest, kind: 'lottery', prizeId: ids[0] ?? null, ...(method === 'each' ? { eachGift: true } : {}) }
+  const steps = flow.steps.map((s) => (s.id === stepId ? next : s))
   return { ...flow, steps: placeAfter(steps, stepId, ids.slice(1), newId) }
 }
 
@@ -328,10 +386,11 @@ export function insertStepAt(flow: EventFlow, index: number, insertedStep: FlowS
   return insertStepsAt(flow, index, [insertedStep])
 }
 
-/** 在任意位置一次性插入一條或多條流程環節 */
+/** 在任意位置一次性插入一條或多條流程環節；抽獎結束頁固定在最後，不會插到它後面 */
 export function insertStepsAt(flow: EventFlow, index: number, insertedSteps: readonly FlowStep[]): EventFlow {
   if (!insertedSteps.length) return flow
-  const pos = Math.max(0, Math.min(flow.steps.length, Math.floor(index)))
+  const ending = flow.steps.findIndex((step) => step.kind === 'ending')
+  const pos = Math.max(0, Math.min(ending < 0 ? flow.steps.length : ending, Math.floor(index)))
   const steps = [...flow.steps]
   steps.splice(pos, 0, ...insertedSteps)
   return { ...flow, steps }

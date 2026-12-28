@@ -4,7 +4,7 @@
  */
 
 import { freshRelaySessions, isOpenRelay, useRelay, type RelayOutline } from '../store/relay'
-import { autoBatchFor, drawPool, remainingOf, useStore } from '../store/useStore'
+import { autoBatchFor, drawableCount, useStore } from '../store/useStore'
 import type { WinRecord } from '../store/types'
 import { activeFlowStep, stepTitle } from './flow'
 import { cueFlowStep, selectPrize, syncFlow } from './flowCue'
@@ -50,7 +50,7 @@ async function cuePrize(prizeId: string, count: number): Promise<RedrawCue | nul
   // 這個獎項現在排在接力抽獎裡：畫面已經切過去，由接力的按鈕開始
   if (active?.kind === 'relay') return { kind: 'relay', title: stepTitle(active, state.prizes) }
   // 作廢的人移出名單之後，可能已經沒有人可以抽
-  if (Math.min(remainingOf(state, prize.id), drawPool(state, prize).length) <= 0) return { kind: 'prize', title: prize.name, count: 0 }
+  if (drawableCount(state, prize.id) <= 0) return { kind: 'prize', title: prize.name, count: 0 }
   // 只補抽作廢的人數，不是照平常的每輪人數
   state.setBatch(Math.min(count, autoBatchFor(state, prize.id)))
   try {

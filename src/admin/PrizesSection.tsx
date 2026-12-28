@@ -358,8 +358,9 @@ export function PrizesSection() {
               type="button"
               className="btn btn-outline btn-sm"
               onClick={() => {
-                addPrize()
-                toast('已新增獎項並排進流程，記得改名稱與數量後儲存')
+                const prize = addPrize()
+                const at = useStore.getState().flow.steps.findIndex((step) => stepPrizeIds(step).includes(prize.id))
+                toast(`已新增獎項，排在流程第 ${at + 1} 步，記得改名稱與數量後儲存`)
               }}
             >
               ＋ 新增獎項
@@ -383,7 +384,7 @@ export function PrizesSection() {
         <p style={{ fontSize: 12.5, color: 'var(--muted-dim)', marginBottom: 16, lineHeight: 1.8 }}>
           這裡只設定獎品本身。每個獎項會自動排進<Link to="/admin/flow" style={{ color: 'var(--gold)' }}>「流程編排」</Link>，
           抽獎順序、抽法、每輪人數，以及要不要先顯示在大螢幕，都在那裡設定。
-          「最大抽出量」是今晚最多抽幾份，預設與獎品數量一致。↑ ↓ 調整的是這一頁與各個選單裡獎項的排列；抽獎順序與大螢幕上的清單照流程走，要到「流程編排」調整。
+          「最大抽出量」是今晚最多抽幾份，預設與獎品數量一致。獎項請由大獎排到小獎，抽獎預設由小獎抽到大獎；用 ↑ ↓ 調整時流程會跟著變，在「流程編排」自己排過順序的部分則不動。
         </p>
 
         {drafts.map((p, i) => {

@@ -4,11 +4,13 @@
  * 有些環節不在存檔的 steps 裡，是各裝置讀取時自行補上的，這裡要認得同樣的代號：
  *   - `deck:<id>`       直接播放素材庫裡的 PPT
  *   - `prize-<獎項 id>`  還沒有裝置存過流程（prizesLoaded 未設）時，替沒排進流程的獎項補上的抽獎環節
+ *   - `ending`          還沒有裝置存過流程（endingLoaded 未設）時補上的抽獎結束頁
  */
 
 const DECK_PREFIX = 'deck:'
 const DERIVED_DECK_PREFIX = 'deck:deck-'
 const PRIZE_PREFIX = 'prize-'
+const ENDING_STEP_ID = 'ending'
 
 function stepPrizeIds(step) {
   if (step?.kind === 'relay') return Array.isArray(step.relay?.prizeIds) ? step.relay.prizeIds : []
@@ -29,6 +31,8 @@ export function findFlowStep(flow, prizes, id) {
     const assetId = id.slice(DERIVED_DECK_PREFIX.length)
     if (steps.some((item) => item.kind === 'slides' && item.pptxAssetId === assetId)) return { id, kind: 'slides' }
   }
+
+  if (!flow.endingLoaded && id === ENDING_STEP_ID && !steps.some((item) => item.kind === 'ending')) return { id, kind: 'ending' }
 
   if (!flow.prizesLoaded && id.startsWith(PRIZE_PREFIX)) {
     const prizeId = id.slice(PRIZE_PREFIX.length)

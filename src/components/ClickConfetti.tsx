@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { frameSteps } from '../lib/confettiPlay'
 
 type PopParticle = {
   x: number
@@ -79,7 +80,10 @@ export function ClickConfetti() {
     }
     window.addEventListener('resize', onResize)
 
+    let last = 0
     const tick = (now: number) => {
+      const k = frameSteps(now, last)
+      last = now
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
@@ -90,13 +94,12 @@ export function ClickConfetti() {
         const life = 1 - age / p.ttl
         if (life <= 0) continue
 
-        p.vy += 0.24
-        p.vx *= 0.965
-        p.vy *= 0.975
-        p.x += p.vx
-        p.y += p.vy
-        p.rot += p.vr
-        p.tilt += p.vtilt
+        p.vy = (p.vy + 0.24 * k) * 0.975 ** k
+        p.vx *= 0.965 ** k
+        p.x += p.vx * k
+        p.y += p.vy * k
+        p.rot += p.vr * k
+        p.tilt += p.vtilt * k
 
         particles[writeIdx++] = p
 
@@ -122,6 +125,7 @@ export function ClickConfetti() {
         rafId = requestAnimationFrame(tick)
       } else {
         rafId = null
+        last = 0
         hideCanvas()
       }
     }

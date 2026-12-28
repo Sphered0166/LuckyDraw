@@ -37,6 +37,17 @@ export function usedGiftCounts(records: readonly WinRecord[], prizeId: string): 
   return map
 }
 
+export type GiftProgress = { id: string; name: string; qty: number; used: number; left: number }
+
+/** 多種獎品的獎項：每一種抽了幾份、還剩幾份，照清單順序 */
+export function giftProgress(prize: Pick<Prize, 'id' | 'giftItems'>, records: readonly WinRecord[]): GiftProgress[] {
+  const used = usedGiftCounts(records, prize.id)
+  return (prize.giftItems ?? []).map(({ id, name, qty }) => {
+    const n = used[id] ?? 0
+    return { id, name, qty, used: n, left: Math.max(0, qty - n) }
+  })
+}
+
 /**
  * 接下來 n 位得主依序對應到的獎品：照清單由上而下，跳過已抽完的項目。
  * 公平性來自得主順序（抽樣函式回傳前已洗牌），獎品照順序發就等於隨機配對，

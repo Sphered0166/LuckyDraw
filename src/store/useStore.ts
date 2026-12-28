@@ -16,13 +16,14 @@ import type {
   VoidedRecord,
   WinRecord,
 } from './types'
-import { activeFlowStep, isDrawStep, normalizePages, prizeStep, sourcePagesOf, stepOfPrize, unplacedPrizes } from '../lib/flow'
+import { activeFlowStep, endingStep, isDrawStep, normalizePages, placePrizeStep, prizeStep, sourcePagesOf, stepOfPrize, stepPrizeIds, swapPrizeSteps, unplacedPrizes } from '../lib/flow'
 import { resolvePrizeEffect } from '../lib/prizeEffect'
-import { eligiblePeople, listZones, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
+import { prizePool, winCountMap } from '../lib/prizePool'
+import { listZones, normalizePrizeZones, parseZones, zonesOf } from '../lib/zones'
 import { adoptZones, buildPerson, checkZoneName, editPerson, DEFAULT_ROSTER, mergeRoster, planZoneRename, renameZoneIn, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
 import { demoPeople } from '../lib/csv'
 import { uid } from '../lib/random'
-import { checkGiftItems, giftTotal, normalizeGiftItems } from '../lib/gifts'
+import { checkGiftItems, giftProgress, giftTotal, normalizeGiftItems, type GiftProgress } from '../lib/gifts'
 import { planVoid, type VoidOptions } from '../lib/voidPlan'
 import { DEFAULT_COPY } from '../lib/theme'
 
@@ -172,14 +173,27 @@ export function remainingOf(data: BatchScope, prizeId: string): number {
  * 剛啟動、或停在簡報環節時直接按開始，也要照設定的人數抽。
  */
 export function autoBatchFor(data: BatchScope, prizeId: string): number {
-  const perRound = perRoundOf(data.flow, prizeId)
-  return clampBatch(Math.min(perRound ?? Infinity, remainingOf(data, prizeId), drawPool(data, prizeById(data, prizeId)).length), data.draw)
+  return clampBatch(Math.min(perRoundOf(data, prizeId) ?? Infinity, drawableCount(data, prizeId)), data.draw)
 }
 
 /** 流程替這個獎項設定的「每輪抽幾位」；沒排進流程、不是一般抽獎或設為一次抽完時沒有值 */
-function perRoundOf(flow: EventFlow | undefined, prizeId: string): number | undefined {
-  const step = flow ? stepOfPrize(flow, prizeId) : null
-  return step?.kind === 'lottery' ? step.batch : undefined
+function perRoundOf(data: BatchScope, prizeId: string): number | undefined {
+  const step = data.flow ? stepOfPrize(data.flow, prizeId) : null
+  if (step?.kind !== 'lottery') return undefined
+  return giftOnTurn(data, prizeId)?.left ?? step.batch
+}
+
+/** 設為「每種獎品分開抽」時，現在輪到的那一種獎品；其他抽法或全部抽完時為 null */
+export function giftOnTurn(data: BatchScope, prizeId: string): GiftProgress | null {
+  const step = data.flow ? stepOfPrize(data.flow, prizeId) : null
+  const prize = prizeById(data, prizeId)
+  if (step?.kind !== 'lottery' || !step.eachGift || !prize) return null
+  return giftProgress(prize, data.records).find((gift) => gift.left > 0) ?? null
+}
+
+/** 這個獎項的下一輪最多能抽幾位：剩餘名額、抽獎池，分開抽時再加上這一種獎品剩下的份數 */
+export function drawableCount(data: BatchScope, prizeId: string): number {
+  return Math.min(remainingOf(data, prizeId), drawPool(data, prizeById(data, prizeId)).length, giftOnTurn(data, prizeId)?.left ?? Infinity)
 }
 
 type BatchState = BatchScope & Pick<LotteryData, 'selectedPrizeId' | 'batch'>
@@ -193,8 +207,7 @@ type BatchState = BatchScope & Pick<LotteryData, 'selectedPrizeId' | 'batch'>
 export function followBatch(before: BatchState, after: BatchScope): number {
   const id = before.selectedPrizeId
   if (before.batch === autoBatchFor(before, id)) return autoBatchFor(after, id)
-  const available = Math.min(remainingOf(after, id), drawPool(after, prizeById(after, id)).length)
-  return clampBatch(Math.min(before.batch, available), after.draw)
+  return clampBatch(Math.min(before.batch, drawableCount(after, id)), after.draw)
 }
 
 /**
@@ -203,7 +216,7 @@ export function followBatch(before: BatchState, after: BatchScope): number {
  */
 function batchAfterRound(before: BatchState, after: BatchScope): number {
   const id = before.selectedPrizeId
-  return perRoundOf(after.flow, id) === undefined ? followBatch(before, after) : autoBatchFor(after, id)
+  return perRoundOf(after, id) === undefined ? followBatch(before, after) : autoBatchFor(after, id)
 }
 
 /** 部門保底是否生效：規則有開，而且這次名單有部門欄 */
@@ -211,22 +224,14 @@ export function deptCoverageOn(data: Pick<LotteryData, 'draw' | 'roster'>): bool
   return data.draw.deptCoverage !== false && data.roster.hasDept
 }
 
-export function winCountMap(records: readonly WinRecord[]): Map<string, number> {
-  const map = new Map<string, number>()
-  for (const r of records) map.set(r.person.id, (map.get(r.person.id) ?? 0) + 1)
-  return map
-}
+export { winCountMap }
 
 /**
- * 某獎項的抽獎池 = 分區符合該獎項、且中獎次數未達上限的人。
+ * 某獎項的抽獎池（規則見 lib/prizePool）。
  * 必須明確傳入獎項，避免漏掉分區限制；傳 null 代表不限獎項，只用於統計。
- * maxWinsPerPerson 預設為 1，等價於原版「中過就不再參與」；
- * 調大即為 hi現場 那種允許重複中獎的模式。
  */
 export function drawPool(data: BatchScope, prize: Prize | null | undefined): Person[] {
-  const counts = winCountMap(data.records)
-  const limit = Math.max(1, data.draw.maxWinsPerPerson)
-  return eligiblePeople(data.people, prize).filter((p) => (counts.get(p.id) ?? 0) < limit)
+  return prizePool(data.people, data.records, data.draw.maxWinsPerPerson, prize)
 }
 
 export function winnerIds(records: readonly WinRecord[]): Set<string> {
@@ -294,11 +299,21 @@ function normalizeRelayConfig(raw: Partial<RelayConfig> | undefined, prizes: rea
 /** 舊版會把當時的獎項名稱抄進標題，獎項改名後就對不上；改成留白，直接顯示獎項名稱 */
 const AUTO_TITLE = /^抽獎( · .*|環節)$/
 
+/** 環節要抽的獎項已經全部不存在（刪掉了，或匯入的獎項換了一批）：留著只是抽不了的空環節 */
+function prizeGone(step: FlowStep, prizes: readonly Prize[]): boolean {
+  const ids = Array.isArray(step.relay?.prizeIds) || step.kind !== 'relay' ? stepPrizeIds(step) : []
+  return ids.length > 0 && !ids.some((id) => prizes.some((p) => p.id === id))
+}
+
+const STEP_KINDS: readonly FlowStep['kind'][] = ['slides', 'lottery', 'relay', 'interlude', 'ending']
+
 function normalizeFlow(input: EventFlow | undefined, prizes: readonly Prize[]): EventFlow {
   const flow: EventFlow = input && Array.isArray(input.steps) ? input : DEFAULT_FLOW
   const legacy = !flow.prizesLoaded
   const steps: FlowStep[] = flow.steps
     .filter((step): step is FlowStep => !!step && typeof step.id === 'string')
+    // 接力正在進行的那一步不動，由主持人自己離開
+    .filter((step) => !prizeGone(step, prizes) || (step.kind === 'relay' && step.id === flow.activeStepId))
     .map((step) => {
       const slideAssetIds = Array.isArray(step.slideAssetIds)
         ? step.slideAssetIds.filter((id): id is string => typeof id === 'string')
@@ -308,7 +323,7 @@ function normalizeFlow(input: EventFlow | undefined, prizes: readonly Prize[]): 
       return {
         id: step.id,
         title: legacy && step.kind === 'lottery' && step.prizeId && AUTO_TITLE.test(title) ? '' : title,
-        kind: step.kind === 'slides' || step.kind === 'lottery' || step.kind === 'relay' ? step.kind : 'interlude',
+        kind: STEP_KINDS.includes(step.kind) ? step.kind : 'interlude',
         slideAssetIds,
         sourcePages: normalizeStepPages(step, slideAssetIds),
         pptxAssetId: typeof step.pptxAssetId === 'string' ? step.pptxAssetId : null,
@@ -322,19 +337,23 @@ function normalizeFlow(input: EventFlow | undefined, prizes: readonly Prize[]): 
           : null,
         ...(step.kind === 'relay' ? { relay: normalizeRelayConfig(step.relay, prizes) } : {}),
         ...(step.show === true && isDrawStep(step) ? { show: true } : {}),
-        ...(step.kind === 'lottery' && batch > 0 ? { batch } : {}),
+        ...(step.kind === 'lottery' && step.eachGift === true ? { eachGift: true } : step.kind === 'lottery' && batch > 0 ? { batch } : {}),
       }
     })
   // 獎項清單由大獎排到小獎，現場通常由小獎抽到大獎，所以倒著排
   if (legacy) steps.push(...unplacedPrizes({ ...flow, steps }, prizes).reverse().map((p) => prizeStep(p.id)))
+  // 抽獎結束頁只有一個，而且固定在最後：不論新環節是怎麼加進來的，都排在它前面
+  const ending = steps.find((step) => step.kind === 'ending') ?? (flow.endingLoaded ? null : endingStep())
+  const ordered = [...steps.filter((step) => step.kind !== 'ending'), ...(ending ? [ending] : [])]
   const decks = normalizeDecks(flow, steps)
-  const active = activeFlowStep({ ...flow, steps, decks })
+  const active = activeFlowStep({ ...flow, steps: ordered, decks })
   const maxSlide = active?.kind === 'slides' ? Math.max(0, active.slideAssetIds.length - 1) : 0
   return {
-    steps,
+    steps: ordered,
     activeStepId: active?.id ?? null,
     slideIndex: Math.max(0, Math.min(maxSlide, Math.floor(Number(flow.slideIndex) || 0))),
     prizesLoaded: true,
+    endingLoaded: true,
     decks,
   }
 }
@@ -374,7 +393,10 @@ type Actions = {
   savePrizes: (prizes: Prize[]) => { ok: boolean; reason?: string }
   addPrize: () => Prize
   removePrize: (id: string) => { ok: boolean; reason?: string }
-  /** 獎項往上（-1）或往下（1）移一格；只改獎項清單的順序，流程的順序不動。到頭了回傳 false */
+  /**
+   * 獎項往上（-1）或往下（1）移一格，到頭了回傳 false。
+   * 流程裡這兩個獎項還是照清單順序排的話跟著對調；主持人自己排過的不動
+   */
   movePrize: (id: string, delta: -1 | 1) => boolean
   pushRecords: (records: WinRecord[]) => void
   /**
@@ -589,8 +611,10 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     // 抽出量超過獎品數量沒有意義，儲存時直接收斂，避免大螢幕算出矛盾的名額
     const normalized = prizes.map((p) => ({ ...p, maxDraw: Math.min(p.maxDraw, p.total) }))
     const nextSelected = normalized.some((p) => p.id === s.selectedPrizeId) ? s.selectedPrizeId : normalized[0].id
-    const added = normalized.filter((p) => !prizeById(s, p.id)).map((p) => prizeStep(p.id))
-    const flow = normalizeFlow({ ...s.flow, steps: [...s.flow.steps, ...added] }, normalized)
+    const placed = normalized
+      .filter((p) => !prizeById(s, p.id))
+      .reduce((flow, p) => placePrizeStep(flow, normalized, prizeStep(p.id)), s.flow)
+    const flow = normalizeFlow(placed, normalized)
     // 選中的獎項還在：獎品數量改了，本輪人數跟著變（手動調過的保留）；被刪掉而換了獎項則照新的獎項重算
     const next = { prizes: normalized, flow }
     const batch = nextSelected === s.selectedPrizeId ? followBatch(s, { ...s, ...next }) : autoBatchFor({ ...s, ...next }, nextSelected)
@@ -602,7 +626,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     const prize: Prize = { id: uid(), name: '新獎項', gift: '幸運好禮', total: 5, maxDraw: 5 }
     set((s) => {
       const prizes = [...s.prizes, prize]
-      return { prizes, flow: normalizeFlow({ ...s.flow, steps: [...s.flow.steps, prizeStep(prize.id)] }, prizes) }
+      return { prizes, flow: normalizeFlow(placePrizeStep(s.flow, prizes, prizeStep(prize.id)), prizes) }
     })
     return prize
   },
@@ -625,7 +649,8 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     if (from < 0 || to < 0 || to >= s.prizes.length) return false
     const prizes = [...s.prizes]
     ;[prizes[from], prizes[to]] = [prizes[to], prizes[from]]
-    set({ prizes })
+    const top = Math.min(from, to)
+    set({ prizes, flow: swapPrizeSteps(s.flow, s.prizes, s.prizes[top].id, s.prizes[top + 1].id) })
     return true
   },
 
@@ -682,7 +707,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   // 改到選中獎項的「每輪抽幾位」時，本輪人數立刻跟著走；改別的地方則保留手動調過的人數
   setFlow: (input) => set((s) => {
     const flow = normalizeFlow(input, s.prizes)
-    if (perRoundOf(flow, s.selectedPrizeId) === perRoundOf(s.flow, s.selectedPrizeId)) return { flow }
+    if (perRoundOf({ ...s, flow }, s.selectedPrizeId) === perRoundOf(s, s.selectedPrizeId)) return { flow }
     return { flow, batch: autoBatchFor({ ...s, flow }, s.selectedPrizeId) }
   }),
   activateFlowStep: (id, slideIndex = 0) => set((s) => {
@@ -754,8 +779,10 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   importBackup: (data) => {
     const backup: Partial<LotteryData> = data && typeof data === 'object' ? data : {}
     // 備份裡沒有的中獎記錄、作廢清單都當成空的：匯入是整份取代，不能留著目前活動的
+    // 沒有流程的舊備份：照備份裡的獎項重新排，不沿用目前活動的流程
     get().applyRemote({
       ...backup,
+      flow: backup.flow ?? { ...DEFAULT_FLOW },
       roster: backup.roster ?? { ...DEFAULT_ROSTER },
       records: Array.isArray(backup.records) ? backup.records : [],
       voided: Array.isArray(backup.voided) ? backup.voided : [],

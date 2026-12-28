@@ -16,7 +16,9 @@ const prize = (id, name, total) => ({ id, name, gift: '禮物', total, maxDraw: 
 const PRIZES = [prize('a', '特等獎', 1), prize('b', '二等獎', 10), prize('c', '三等獎', 30)]
 const people = Array.from({ length: 50 }, (_, i) => ({ id: `e${i}`, name: `員工${i}`, dept: '部門' }))
 const s = () => useStore.getState()
-const ids = () => s().flow.steps.map((x) => stepPrizeIds(x).join('+') || x.kind)
+/** 流程的環節；固定排在最後的抽獎結束頁另外在 round-draw.test.js 測 */
+const steps = () => s().flow.steps.filter((x) => x.kind !== 'ending')
+const ids = () => steps().map((x) => stepPrizeIds(x).join('+') || x.kind)
 let n = 0
 const newId = () => `new-${++n}`
 const load = (flow, extra = {}) => s().applyRemote({ people, prizes: PRIZES, records: [], selectedPrizeId: 'a', flow, ...extra })
@@ -28,7 +30,7 @@ beforeEach(() => {
 
 test('獎項自動排進流程，由小獎排到大獎，預設不顯示在大螢幕', () => {
   assert.deepEqual(ids(), ['c', 'b', 'a'])
-  assert.ok(s().flow.steps.every((x) => !x.show && x.kind === 'lottery'))
+  assert.ok(steps().every((x) => !x.show && x.kind === 'lottery'))
   const again = s().flow.steps.map((x) => x.id)
   load({ steps: [], activeStepId: null, slideIndex: 0 })
   assert.deepEqual(s().flow.steps.map((x) => x.id), again, '每台裝置各自補排的結果要一致')
@@ -39,7 +41,7 @@ test('舊流程：保留原有環節，只補缺的獎項，抄進標題的舊�
     { id: '1', kind: 'lottery', title: '抽獎 · 新獎項', prizeId: 'c', slideAssetIds: [] },
     { id: '2', kind: 'lottery', title: '壓軸登場', prizeId: 'b', slideAssetIds: [] },
   ], activeStepId: null, slideIndex: 0 })
-  assert.deepEqual(s().flow.steps.map((x) => stepTitle(x, s().prizes)), ['三等獎', '壓軸登場', '特等獎'])
+  assert.deepEqual(steps().map((x) => stepTitle(x, s().prizes)), ['三等獎', '壓軸登場', '特等獎'])
 })
 
 test('從流程移除的獎項不會自己跑回來；新增獎項自動排入，刪除獎項一併移除', () => {
@@ -48,9 +50,9 @@ test('從流程移除的獎項不會自己跑回來；新增獎項自動排入�
   assert.deepEqual(ids(), ['c', 'b'])
   assert.deepEqual(unplacedPrizes(s().flow, s().prizes).map((p) => p.id), ['a'])
   const added = s().addPrize()
-  assert.deepEqual(ids(), ['c', 'b', added.id])
+  assert.deepEqual(ids(), [added.id, 'c', 'b'])
   s().savePrizes(s().prizes.map((p) => (p.id === added.id ? { ...p, name: '加碼獎' } : p)))
-  assert.equal(stepTitle(s().flow.steps[2], s().prizes), '加碼獎')
+  assert.equal(stepTitle(s().flow.steps[0], s().prizes), '加碼獎')
   assert.ok(s().removePrize(added.id).ok)
   assert.deepEqual(ids(), ['c', 'b'])
 })
@@ -77,7 +79,7 @@ test('每輪人數：進入環節、清空記錄後都依環節設定，沒設�
 
 test('抽法切換與合併：同一個獎項不會排到兩處，也不會漏掉', () => {
   const [c] = s().flow.steps
-  let flow = setDrawMethod({ ...s().flow, steps: s().flow.steps.map((x) => ({ ...x, show: true })) }, c.id, 'list', newId)
+  let flow = setDrawMethod({ ...s().flow, steps: steps().map((x) => ({ ...x, show: true })) }, c.id, 'list', newId)
   assert.deepEqual([flow.steps[0].kind, flow.steps[0].relay.order, flow.steps[0].relay.prizeIds, flow.steps[0].show], ['relay', 'list', ['c'], true])
   flow = setRelayConfig(flow, c.id, { ...flow.steps[0].relay, prizeIds: ['b', 'c'] }, newId)
   assert.deepEqual(flow.steps.map((x) => stepPrizeIds(x).join('+')), ['b+c', 'a'])
@@ -92,7 +94,7 @@ test('把獎項移到別處會帶著設定；正在進行的環節不能移', ()
   const [c, b] = s().flow.steps
   const taken = takePrizeStep(s().flow, 'b')
   assert.equal(taken.step.id, b.id)
-  assert.equal(taken.flow.steps.length, 2)
+  assert.deepEqual(taken.flow.steps.map((x) => x.prizeId), ['c', 'a', null])
   assert.equal(takePrizeStep({ ...s().flow, activeStepId: c.id }, 'c'), null)
 })
 
@@ -153,4 +155,64 @@ test('本輪人數：選中的獎項被刪除或從獎項表移除時，換到�
   assert.equal(s().batch, 30)
   assert.ok(s().savePrizes(s().prizes.filter((p) => p.id !== 'c')).ok)
   assert.deepEqual([s().selectedPrizeId, s().batch], ['b', 10])
+})
+
+/* ---------------- 預設流程跟著獎項設定走 ---------------- */
+
+test('新增獎項：排在由小獎到大獎的位置，不會排到特等獎後面', () => {
+  const extra = s().addPrize()
+  assert.deepEqual(ids(), [extra.id, 'c', 'b', 'a'])
+  s().savePrizes([PRIZES[0], prize('x', '一等獎', 3), ...s().prizes.slice(1)])
+  assert.deepEqual(ids(), [extra.id, 'c', 'b', 'x', 'a'], '清單中間的獎項排在對應的位置')
+})
+
+test('新增獎項：開場簡報留在最前面；流程已經開始時排在目前環節之後，一定輪得到', () => {
+  s().setFlow({ ...s().flow, steps: [slides, ...s().flow.steps] })
+  const first = s().addPrize()
+  assert.deepEqual(ids(), ['slides', first.id, 'c', 'b', 'a'])
+  s().activateFlowStep(s().flow.steps[3].id)
+  const late = s().addPrize()
+  assert.deepEqual(ids(), ['slides', first.id, 'c', 'b', late.id, 'a'])
+  assert.equal(stepPrizeIds(s().flow.steps.find((x) => x.id === s().flow.activeStepId))[0], 'b', '目前環節不變')
+})
+
+test('主持人改成先抽大獎：新增的獎項順著那個方向接在後面', () => {
+  s().setFlow({ ...s().flow, steps: [...s().flow.steps].reverse() })
+  const extra = s().addPrize()
+  assert.deepEqual(ids(), ['a', 'b', 'c', extra.id])
+})
+
+test('調整獎項順序：流程還照預設順序時跟著變；自己排過、已經輪到、中間插了簡報的不動', () => {
+  s().movePrize('c', -1)
+  assert.deepEqual(s().prizes.map((p) => p.id), ['a', 'c', 'b'])
+  assert.deepEqual(ids(), ['b', 'c', 'a'])
+  s().movePrize('c', 1)
+  assert.deepEqual(ids(), ['c', 'b', 'a'], '移回來也跟著')
+
+  const [c, b, a] = s().flow.steps
+  s().setFlow({ ...s().flow, steps: [b, c, a] })
+  s().movePrize('c', -1)
+  assert.deepEqual(ids(), ['b', 'c', 'a'], '主持人自己排過')
+
+  s().resetAll()
+  load({ steps: [c, slides, b, a], prizesLoaded: true, activeStepId: null, slideIndex: 0 })
+  s().movePrize('c', -1)
+  assert.deepEqual(ids(), ['c', 'slides', 'b', 'a'], '中間插了簡報')
+
+  load({ steps: [c, b, a], prizesLoaded: true, activeStepId: c.id, slideIndex: 0 })
+  s().movePrize('c', -1)
+  assert.deepEqual(ids(), ['c', 'b', 'a'], '已經輪到')
+})
+
+test('匯入沒有流程的舊備份：照備份裡的獎項重新排，不留目前活動的環節', () => {
+  s().importBackup({ people, prizes: [prize('n1', '頭獎', 1), prize('n2', '參加獎', 20)] })
+  assert.deepEqual(ids(), ['n2', 'n1'])
+})
+
+test('獎項整批換掉：抽不了的空環節移除，簡報與還沒選獎項的環節留著', () => {
+  const blank = { id: 'blank', kind: 'lottery', title: '', slideAssetIds: [], prizeId: null }
+  const relay = { id: 'r', kind: 'relay', title: '', slideAssetIds: [], relay: { order: 'relay', zone: null, prizeIds: ['b'] } }
+  load({ steps: [slides, ...s().flow.steps, relay, blank], prizesLoaded: true, activeStepId: null, slideIndex: 0 })
+  s().applyRemote({ prizes: [PRIZES[0]] })
+  assert.deepEqual(steps().map((x) => x.id), ['deck', 'prize-a', 'blank'])
 })

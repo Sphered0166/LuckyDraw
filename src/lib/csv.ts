@@ -2,11 +2,14 @@ import type { Person, RosterSettings, WinRecord } from '../store/types'
 import { nameKey, normalizeZone, parseZones, zonesOf } from './zones.ts'
 import { shortId } from './random.ts'
 
+const isComma = (c: string) => c === ',' || c === '，' || c === '\t'
+const isSpace = (c: string) => /\s/.test(c)
+
 /**
  * 逐行解析：支援半形逗號 / 全形逗號 / Tab 分隔，支援雙引號包裹欄位。
  * 與原版行為保持一致，額外容忍全形逗號。
  */
-export function parseLine(line: string): string[] {
+export function parseLine(line: string, separates: (c: string) => boolean = isComma): string[] {
   const fields: string[] = []
   let part = ''
   let quoted = false
@@ -19,7 +22,7 @@ export function parseLine(line: string): string[] {
       } else {
         quoted = !quoted
       }
-    } else if (!quoted && (c === ',' || c === '，' || c === '\t')) {
+    } else if (!quoted && separates(c)) {
       fields.push(part.trim())
       part = ''
     } else {
@@ -112,8 +115,120 @@ function detectHeader(fields: readonly string[]): ColumnMap | null {
   return { name: found.name, dept: found.dept ?? -1, id: found.id ?? -1, zone: found.zone ?? -1 }
 }
 
+/* ------------------------------------------------------------------ */
+/* 用空格間隔的名單                                                       */
+/* ------------------------------------------------------------------ */
+
+const isHan = (text: string) => /^\p{Script=Han}+$/u.test(text)
+const isOneHan = (text: string) => /^\p{Script=Han}$/u.test(text)
+const isLatin = (text: string) => /^[\p{Script=Latin}][\p{Script=Latin}.'’-]*$/u.test(text)
+/** IT、HR 這類縮寫多半是部門，不是英文姓名的一部分 */
+const isAcronym = (text: string) => /^[A-Z]{2,4}$/.test(text)
+/** 看起來是工號：數字，前面可以有幾個英文字母（001、E001、TW-12） */
+const isIdLike = (text: string) => /^[A-Za-z]{0,5}[-_]?\d+$/.test(text.normalize('NFKC'))
+
+/**
+ * 姓名本身也可能有空格，從 at 開始算姓名佔了幾段：
+ * 「王 小明」「王　明」為了對齊而拉開的中文姓名，以及 John Smith 這種英文姓名。
+ */
+function nameLength(tokens: readonly string[], at: number, latin: boolean): number {
+  const [first, second] = [tokens[at], tokens[at + 1]]
+  if (second === undefined) return 1
+  if (isHan(first)) {
+    let n = 1
+    if (isOneHan(first) && isHan(second) && second.length <= 2) n = 2
+    // 名字的每個字都拉開：部門不會只有一個字，所以落單的字都算姓名
+    while (at + n < tokens.length && isOneHan(tokens[at + n]) && n < 4) n++
+    return n
+  }
+  if (!latin || !isLatin(first)) return 1
+  let n = 1
+  while (at + n < tokens.length && isLatin(tokens[at + n]) && (isAcronym(first) || !isAcronym(tokens[at + n]))) n++
+  return n
+}
+
+const joinName = (tokens: readonly string[]) => tokens.join(tokens.every(isHan) ? '' : ' ')
+
+/**
+ * 沒有逗號也沒有 Tab 的一行：用空格（半形、全形、連續多個都可以）拆成欄位，順序與逗號分隔時相同。
+ * 名單只有姓名一欄時，同一行可以寫很多人，所以回傳可能不只一筆。
+ */
+function splitBySpace(line: string, use: RosterFields, headerWidth: number): string[][] {
+  const tokens = parseLine(line, isSpace).filter(Boolean)
+  if (headerWidth) {
+    // 有表頭：段數剛好就照欄位放，不然就是姓名裡有空格
+    if (tokens.length === headerWidth) return [tokens]
+    const n = nameLength(tokens, 0, true)
+    return [[joinName(tokens.slice(0, n)), ...tokens.slice(n)]]
+  }
+  if (!use.dept && !use.id) {
+    if (tokens.length <= 4 && tokens.every(isOneHan)) return [[joinName(tokens)]]
+    const rows: string[][] = []
+    for (let i = 0; i < tokens.length; ) {
+      const pair = isOneHan(tokens[i]) ? Math.min(2, nameLength(tokens, i, true)) : isHan(tokens[i]) ? 1 : nameLength(tokens, i, true)
+      rows.push([joinName(tokens.slice(i, i + pair))])
+      i += pair
+    }
+    return rows
+  }
+  const width = 1 + Number(use.dept) + Number(use.id)
+  const exact = tokens.length === width && use.id && isIdLike(tokens[width - 1])
+  const n = nameLength(tokens, 0, !exact)
+  const name = joinName(tokens.slice(0, n))
+  const rest = tokens.slice(n)
+  // 「王小明 001」省略了部門：認得出工號就放工號，前面的都是部門
+  const at = use.id ? rest.findIndex(isIdLike) : -1
+  if (at >= 0) return [[name, ...(use.dept ? [rest.slice(0, at).join(' ')] : []), rest[at]]]
+  return [[name, ...rest]]
+}
+
+export type RosterRow = { name: string; dept: string; id: string; zones: string[] }
+
+/** 把名單文字讀成一筆一筆的人，還沒有和現有名單比對。匯入與匯入前的預覽共用，看到的就是會匯入的 */
+export function readRows(raw: string, use: RosterFields = { id: true, dept: true }): { rows: RosterRow[]; hasZone: boolean } {
+  const plain: ColumnMap = { name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 }
+  const rows: RosterRow[] = []
+  let header: ColumnMap | null = null
+  let headerWidth = 0
+  let headerChecked = false
+
+  for (const line of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const byComma = parseLine(line)
+
+    // 只在第一個非空行判斷表頭，避免把中間某行資料誤當表頭
+    if (!headerChecked) {
+      headerChecked = true
+      const cells = byComma.length > 1 ? byComma : parseLine(line, isSpace).filter(Boolean)
+      header = detectHeader(cells)
+      if (header) {
+        headerWidth = cells.length
+        continue
+      }
+    }
+
+    const cols = header ?? plain
+    // 有表頭而姓名不在第一欄時，姓名裡的空格無從判斷，照欄位順序放
+    const spaced = header && header.name > 0 ? [parseLine(line, isSpace).filter(Boolean)] : splitBySpace(line, use, headerWidth)
+    for (const fields of byComma.length > 1 ? [byComma] : spaced) {
+      const name = (fields[cols.name] ?? '').trim().slice(0, 30)
+      if (!name) continue
+      // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
+      if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
+      rows.push({
+        name,
+        dept: use.dept ? (fields[cols.dept] ?? '').trim().slice(0, 40) : '',
+        id: use.id ? (fields[cols.id] ?? '').trim().slice(0, 60) : '',
+        zones: header && header.zone >= 0 ? parseZones(fields[header.zone] ?? '') : [],
+      })
+    }
+  }
+  return { rows, hasZone: Boolean(header && header.zone >= 0) }
+}
+
 /**
  * 解析名單文字，並與現有名單合併去重複。
+ * 欄位用逗號、Tab 或空格間隔（見 readRows）。
  *
  * 列的取法分兩種：
  * - 首行被識別為表頭 → 按表頭給出的列序取值，順序任意（Excel 裡工號在前很常見）
@@ -154,38 +269,15 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
   for (const zone of options.knownZones ?? []) if (zone) sameZone(zone)
   for (const person of existing) zonesOf(person).forEach(sameZone)
 
-  const plain: ColumnMap = { name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 }
   const targetZone = normalizeZone(options.zone)
   const conflicts: string[] = []
   const ambiguous: string[] = []
   const created: Entry[] = []
   let merged = 0
-  let header: ColumnMap | null = null
-  let headerChecked = false
 
-  for (const line of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    if (!line.trim()) continue
-    const fields = parseLine(line)
-
-    // 只在第一個非空行判斷表頭，避免把中間某行資料誤當表頭
-    if (!headerChecked) {
-      headerChecked = true
-      const detected = detectHeader(fields)
-      if (detected) {
-        header = detected
-        continue
-      }
-    }
-
-    const cols = header ?? plain
-    const name = (fields[cols.name] ?? '').trim().slice(0, 30)
-    const dept = use.dept ? (fields[cols.dept] ?? '').trim().slice(0, 40) : ''
-    const id = use.id ? (fields[cols.id] ?? '').trim().slice(0, 60) : ''
-    if (!name) continue
-    // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
-    if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
-
-    const rowZones = header && header.zone >= 0 ? [...new Set(parseZones(fields[header.zone] ?? '').map(sameZone))] : []
+  const { rows, hasZone } = readRows(raw, use)
+  for (const { name, dept, id, zones: ownZones } of rows) {
+    const rowZones = [...new Set(ownZones.map(sameZone))]
     if (targetZone && !rowZones.includes(targetZone)) rowZones.push(targetZone)
 
     let entry: Entry | undefined
@@ -208,7 +300,7 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
     if (entry) {
       merged++
       // 取代模式：第一次遇到現有人員時先清掉原本的分區，同檔案內後續的列再累加
-      const hasZoneInfo = Boolean(targetZone) || Boolean(header && header.zone >= 0)
+      const hasZoneInfo = Boolean(targetZone) || hasZone
       if (options.replaceZones && hasZoneInfo && !entry.isNew && !entry.replaced) entry.zones.clear()
       entry.replaced = true
       for (const zone of rowZones) entry.zones.add(zone)

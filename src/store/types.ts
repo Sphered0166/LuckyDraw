@@ -96,7 +96,8 @@ export type RelayConfig = {
 export type FlowStep = {
   id: string
   title: string
-  kind: 'slides' | 'lottery' | 'relay' | 'interlude'
+  /** ending：抽獎結束頁，固定排在流程最後 */
+  kind: 'slides' | 'lottery' | 'relay' | 'interlude' | 'ending'
   /**
    * 本環節要投放的頁，按播放順序。是 `sourcePages` 的子集。
    * 播放控制台翻到最後一頁時進入下一環節；原生視窗也可獨立自由翻整份 PPT。
@@ -119,6 +120,8 @@ export type FlowStep = {
   show?: boolean
   /** 一般抽獎每輪抽幾位；沒有這個欄位代表一次抽完 */
   batch?: number
+  /** 多種獎品的一般抽獎：每種獎品分開抽，一輪只抽一種。這時不看 batch */
+  eachGift?: boolean
   /** 接力抽獎環節的設定 */
   relay?: RelayConfig
 }
@@ -130,6 +133,8 @@ export type EventFlow = {
   slideIndex: number
   /** 已把獎項排進流程。沒有這個欄位的是舊資料，讀取時補排一次；之後移除的環節不會再自動加回 */
   prizesLoaded?: boolean
+  /** 已加入抽獎結束頁。沒有這個欄位時讀取會補一次；之後刪掉就不會再自動加回 */
+  endingLoaded?: boolean
   /** PPTX 素材庫：第二輪想用同一份 deck 的另外幾頁時，直接從這裡挑，不必再導一次。 */
   decks?: FlowDeck[]
 }

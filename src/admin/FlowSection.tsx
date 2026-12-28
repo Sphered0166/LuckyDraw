@@ -6,7 +6,10 @@ import { removeAsset, saveAsset } from '../lib/assets'
 import { controlPresentation, setDisplayTarget, uploadPresentation } from '../lib/api'
 import { uid } from '../lib/random'
 import {
+  advanceLabel,
   buildSingleSlideSteps,
+  DEFAULT_ENDING_TITLE,
+  endingStep,
   expandStepToSingleSlides,
   insertStepInSlideStep,
   insertStepsAt,
@@ -23,6 +26,7 @@ import {
   stepPrizeIds,
   stepTitle,
   takePrizeStep,
+  placePrizeStep,
   unplacedPrizes,
   type DrawMethod,
 } from '../lib/flow'
@@ -31,6 +35,7 @@ import { useAssetUrl } from '../hooks/useAssetUrl'
 import { toast, toastError } from '../components/Toast'
 import { useUsedCounts } from '../hooks/useLottery'
 import { zoneLabel } from '../lib/zones'
+import { giftProgress, isMultiGift } from '../lib/gifts'
 import { NumberInput, Section, Switch } from './ui'
 import { RelayConfigFields } from './RelayConfigFields'
 import { discardRelay } from './RelaySection'
@@ -67,10 +72,11 @@ function newStep(
   }
 }
 
-const KIND_LABELS: Record<FlowStep['kind'], string> = { slides: 'PPT', lottery: '抽獎', relay: '接力', interlude: '過場' }
+const KIND_LABELS: Record<FlowStep['kind'], string> = { slides: 'PPT', lottery: '抽獎', relay: '接力', interlude: '過場', ending: '結束' }
 
 const METHODS: { key: DrawMethod; label: string }[] = [
   { key: 'normal', label: '一般抽獎' },
+  { key: 'each', label: '每種獎品分開抽' },
   { key: 'relay', label: `接力：${ORDER_LABELS.relay}` },
   { key: 'list', label: `接力：${ORDER_LABELS.list}` },
   { key: 'shuffle', label: `接力：${ORDER_LABELS.shuffle}` },
@@ -87,6 +93,7 @@ function DrawStepEditor({ step, steps, onPatch, onRelay }: {
 }) {
   const prizes = useStore((s) => s.prizes)
   const batchMax = useStore((s) => s.draw.batchMax)
+  const records = useStore((s) => s.records)
   const used = useUsedCounts()
   const started = useRelay((s) => s.view.sessions.find((x) => x.stepId === step.id))
   const otherSteps = (prizeId: string) => steps.flatMap((s, i) => (s.id !== step.id && stepPrizeIds(s).includes(prizeId) ? [i + 1] : []))
@@ -119,6 +126,8 @@ function DrawStepEditor({ step, steps, onPatch, onRelay }: {
   const left = prize ? Math.max(0, prizeLimit(prize) - (used[prize.id] ?? 0)) : 0
   const perRound = Math.min(step.batch ?? left, batchMax)
   const others = prize ? otherSteps(prize.id) : []
+  const eachGift = !!step.eachGift && !!prize && isMultiGift(prize)
+  const rounds = eachGift ? giftProgress(prize, records).filter((gift) => gift.left > 0) : []
   return (
     <div className="relay-step-editor draw-step-editor">
       <label className="field">
@@ -128,17 +137,25 @@ function DrawStepEditor({ step, steps, onPatch, onRelay }: {
           {prizes.map((p) => <option key={p.id} value={p.id}>{p.name}（{prizeLimit(p)} 份）</option>)}
         </select>
       </label>
-      <div className="field">
+      {!eachGift && <div className="field">
         <span>每輪人數</span>
         <Switch checked={!step.batch} onChange={(on) => onPatch({ batch: on ? undefined : Math.max(1, Math.min(left, batchMax)) })} label="一次抽完" />
-      </div>
-      {!!step.batch && (
+      </div>}
+      {!eachGift && !!step.batch && (
         <label className="field">
           <span>每輪抽幾位</span>
           <NumberInput value={step.batch} min={1} max={batchMax} onChange={(batch) => onPatch({ batch })} ariaLabel="每輪抽幾位" />
         </label>
       )}
-      {prize && (
+      {eachGift && (
+        <p className="gift-note">
+          {rounds.length ? `還要抽 ${rounds.length} 種，一輪一種：${rounds.map((gift) => `${gift.name} ${gift.left} 份`).join(' → ')}。` : '每種獎品都抽完了。'}
+          抽過這個獎項的人不會再抽到下一種。
+          {rounds.some((gift) => gift.left > batchMax) && <span className="gift-warn"> 每輪上限是 {batchMax} 人，超過的獎品會再分幾輪，可到「抽獎規則」調高。</span>}
+          {others.length > 0 && <span className="gift-warn"> 第 {others.join('、')} 步也會抽這個獎項，先抽的會先用掉。</span>}
+        </p>
+      )}
+      {prize && !eachGift && (
         <p className="gift-note">
           剩 {left} 份{left > 0 && perRound > 0 && `，${Math.ceil(left / perRound) > 1 ? `要按 ${Math.ceil(left / perRound)} 次開始才會抽完` : '按一次就抽完'}`}。
           {!step.batch && left > batchMax && <span className="gift-warn"> 每輪上限是 {batchMax} 人，可到「抽獎規則」調高。</span>}
@@ -273,7 +290,16 @@ export function FlowSection() {
     toast(show ? '大螢幕會列出所有獎項' : '大螢幕不預先顯示獎項，輪到時才出現')
   }
 
-  const placePrize = (prize: Prize) => append(prizeStep(prize.id, uid()))
+  /** 加回流程時照獎項清單的順序放，不是一律接在最後 */
+  const placePrize = (prize: Prize) => {
+    const step = prizeStep(prize.id, uid())
+    const next = placePrizeStep(useStore.getState().flow, prizes, step)
+    setFlow(next)
+    toast(`「${prize.name}」排在流程第 ${next.steps.indexOf(step) + 1} 步`)
+  }
+
+  const multiGift = (step: FlowStep) => prizes.some((p) => p.id === step.prizeId && isMultiGift(p))
+  const isEachGift = (step: FlowStep) => step.kind === 'lottery' && !!step.eachGift && multiGift(step)
 
   const drawSummary = (step: FlowStep) => {
     const list = prizes.filter((p) => stepPrizeIds(step).includes(p.id))
@@ -286,7 +312,7 @@ export function FlowSection() {
       parts.push(step.relay?.zone == null ? '不分區' : `限 ${zoneLabel(step.relay.zone)}`)
       if (started) parts.push(relayStatus(started, relayView.session?.id === started.id))
     } else {
-      parts.push(step.batch ? `每輪 ${step.batch} 位` : '一次抽完')
+      parts.push(isEachGift(step) ? `每種獎品分開抽，共 ${list[0].giftItems!.length} 輪` : step.batch ? `每輪 ${step.batch} 位` : '一次抽完')
     }
     return parts.join(' · ')
   }
@@ -568,6 +594,7 @@ export function FlowSection() {
       <p className="flow-help">
         「獎項設定」裡的獎項會自動排在這裡，用 ↑ ↓ 調整順序，並選擇每個獎項的抽法。
         要在 PPT 中間抽獎，點那一頁的「＋ 插入」選獎項，就會把它移到那裡。
+        最後一步是抽獎結束頁，固定排在最後，標題可以改，不需要可以刪掉。
         匯入的 PPT 會切成一頁一步，共用同一個 PowerPoint 放映視窗，動畫照常播放；中間插入抽獎時會先收到後台，抽完再接著播。
       </p>
       <div className="flow-toolbar">
@@ -595,13 +622,18 @@ export function FlowSection() {
         <button type="button" className="btn btn-outline" disabled={busy} onClick={() => append(newStep('interlude', '接下來更精彩'))}>
           ＋ 過場頁
         </button>
+        {!flow.steps.some((step) => step.kind === 'ending') && (
+          <button type="button" className="btn btn-outline" disabled={busy} onClick={() => append(endingStep())}>
+            ＋ 抽獎結束頁
+          </button>
+        )}
       </div>
 
       <div className="flow-prize-bar">
         <span>大螢幕的獎項清單</span>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => showAll(true)}>全部顯示</button>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => showAll(false)}>全部隱藏</button>
-        <small>隱藏的獎項仍會照流程抽，只是輪到時才出現在大螢幕。</small>
+        <small>開場前的待機畫面會列出全部獎項；開始抽之後，隱藏的獎項輪到時才出現。</small>
       </div>
       {unplaced.length > 0 && (
         <div className="flow-prize-bar" role="status">
@@ -659,10 +691,10 @@ export function FlowSection() {
             return (
               <li
                 key={step.id}
-                className={`flow-item${step.id === flow.activeStepId ? ' active' : ''}${step.kind === 'lottery' || step.kind === 'relay' ? ' kind-lottery' : ''}${step.kind === 'interlude' ? ' kind-interlude' : ''}`}
+                className={`flow-item${step.id === flow.activeStepId ? ' active' : ''}${step.kind === 'lottery' || step.kind === 'relay' ? ' kind-lottery' : ''}${step.kind === 'interlude' || step.kind === 'ending' ? ' kind-interlude' : ''}`}
               >
                 <span className="flow-number">{String(index + 1).padStart(2, '0')}</span>
-                <span className={`flow-kind kind-${step.kind === 'relay' ? 'lottery' : step.kind}`}>
+                <span className={`flow-kind kind-${step.kind === 'relay' ? 'lottery' : step.kind === 'ending' ? 'interlude' : step.kind}`}>
                   {origPage ? `P${origPage}` : KIND_LABELS[step.kind]}
                 </span>
                 <div className={`flow-fields${isDrawStep(step) ? ' is-draw' : ''}`}>
@@ -672,7 +704,7 @@ export function FlowSection() {
                   <input
                     aria-label={`第 ${index + 1} 步標題`}
                     value={step.title}
-                    placeholder={stepTitle({ ...step, title: '' }, prizes)}
+                    placeholder={step.kind === 'ending' ? DEFAULT_ENDING_TITLE : stepTitle({ ...step, title: '' }, prizes)}
                     maxLength={40}
                     onChange={(e) => patchStep(step.id, { title: e.target.value })}
                   />
@@ -739,18 +771,18 @@ export function FlowSection() {
                       <>
                         <select
                           aria-label={`${stepTitle(step, prizes)}的抽法`}
-                          value={step.relay?.order ?? 'normal'}
+                          value={step.relay?.order ?? (isEachGift(step) ? 'each' : 'normal')}
                           disabled={started || missing || cueBusy || (phase === 'rolling' && step.id === flow.activeStepId)}
                           title={started ? '這場接力已經開始，要先在設定裡清除進度才能改抽法' : undefined}
                           onChange={(e) => changeMethod(step, e.target.value as DrawMethod)}
                         >
-                          {METHODS.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                          {METHODS.filter((m) => m.key !== 'each' || multiGift(step)).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
                         </select>
                         <button
                           type="button"
                           className={`btn btn-sm ${step.show ? 'btn-outline' : 'btn-ghost'}`}
                           aria-pressed={!!step.show}
-                          title={step.show ? '輪到之前就列在大螢幕的獎項清單' : '輪到時才出現在大螢幕'}
+                          title={step.show ? '開始抽之後，輪到之前也列在大螢幕的獎項清單' : '開始抽之後，輪到時才出現在大螢幕'}
                           onClick={() => patchStepState(step.id, { show: !step.show })}
                         >
                           {step.show ? '大螢幕：顯示' : '大螢幕：隱藏'}
@@ -764,17 +796,19 @@ export function FlowSection() {
                   })()}
                 </div>
                 <div className="flow-item-actions">
-                  <button
+                  {step.kind !== 'ending' && <button
                     type="button"
                     className={`btn btn-sm ${isInsertOpen ? 'btn-primary' : 'btn-outline'}`}
                     disabled={busy}
                     onClick={() => openInlineInsert(step.id)}
                   >
                     {isInsertOpen ? '收起' : '＋ 插入'}
-                  </button>
+                  </button>}
                   <button type="button" className="btn btn-outline btn-sm" disabled={phase === 'rolling' || cueBusy || (step.kind === 'slides' && !step.slideAssetIds.length)} onClick={() => void activate(step.id, startIndexOf(step))}>投放</button>
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`上移${stepTitle(step, prizes)}`} disabled={index === 0} onClick={() => moveStep(index, -1)}>↑</button>
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`下移${stepTitle(step, prizes)}`} disabled={index === flow.steps.length - 1} onClick={() => moveStep(index, 1)}>↓</button>
+                  {step.kind !== 'ending' && <>
+                    <button type="button" className="btn btn-ghost btn-sm" aria-label={`上移${stepTitle(step, prizes)}`} disabled={index === 0} onClick={() => moveStep(index, -1)}>↑</button>
+                    <button type="button" className="btn btn-ghost btn-sm" aria-label={`下移${stepTitle(step, prizes)}`} disabled={!flow.steps[index + 1] || flow.steps[index + 1].kind === 'ending'} onClick={() => moveStep(index, 1)}>↓</button>
+                  </>}
                   <button type="button" className="btn btn-ghost btn-sm" aria-label={`刪除${stepTitle(step, prizes)}`} disabled={cueBusy || (phase === 'rolling' && step.id === flow.activeStepId)} onClick={() => {
                     const deck = nativeDeckOf(step) ?? step.pptxAssetId
                     if (step.id === flow.activeStepId && deck && step.nativePlayback) {
@@ -953,7 +987,7 @@ export function FlowSection() {
                   ? `抽獎 · ${prizes.find((p) => p.id === active.prizeId)?.name ?? '未選擇獎項'}`
                   : active?.kind === 'relay'
                     ? `接力抽獎 · ${relayStatus(relayView.sessions.find((x) => x.stepId === active.id), relayView.session?.stepId === active.id)}`
-                    : active?.kind === 'interlude' ? '過場畫面' : relayView.session ? `接力抽獎 · ${relayView.session.title}` : start.step && start.step.id !== flow.steps[0]?.id ? `上次進行到第 ${flow.steps.indexOf(start.step) + 1} 步「${stepTitle(start.step, prizes)}」` : '尚未開始流程'}
+                    : active?.kind === 'interlude' ? '過場畫面' : active?.kind === 'ending' ? '抽獎結束頁' : relayView.session ? `接力抽獎 · ${relayView.session.title}` : start.step && start.step.id !== flow.steps[0]?.id ? `上次進行到第 ${flow.steps.indexOf(start.step) + 1} 步「${stepTitle(start.step, prizes)}」` : '尚未開始流程'}
             </span>
           </div>
           <div className="flow-live-actions">
@@ -975,7 +1009,7 @@ export function FlowSection() {
                 <button type="button" className="btn btn-primary" disabled={cueBusy} onClick={() => void turnSlide(1)}>下一動畫 / 頁 →</button>
               </>
             )}
-            <button type="button" className="btn btn-primary" disabled={phase === 'rolling' || cueBusy || (active ? activeIndex < 0 || !flow.steps[activeIndex + 1] : !flow.steps.length)} onClick={() => changeStep(1)}>{active ? '下一環節 →' : start.label}</button>
+            <button type="button" className="btn btn-primary" disabled={phase === 'rolling' || cueBusy || (active ? activeIndex < 0 || !flow.steps[activeIndex + 1] : !flow.steps.length)} onClick={() => changeStep(1)}>{active ? advanceLabel(flow.steps[activeIndex + 1]) : start.label}</button>
             <button type="button" className="btn btn-ghost" disabled={phase === 'rolling' || cueBusy || !active} onClick={() => void activate(null)}>返回抽獎</button>
           </div>
         </div>
