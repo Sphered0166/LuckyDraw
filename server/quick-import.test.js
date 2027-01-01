@@ -551,3 +551,33 @@ test('只有獎項工作表時，開放分區的數量一樣有上限', () => {
   assert.equal(res.ok, false)
   assert.match(res.reason, /分區有 60 個，最多 50 個/)
 })
+
+test('抽獎方式「每種獎品分開抽」：多種獎品的獎項一輪抽一種；每輪上限照最多的那一種；只有一種獎品時提醒並照一般抽獎', async () => {
+  const { describePlan } = await import('../src/lib/quickImport.ts')
+  const res = drawsOf([
+    ['頭獎', '車', '1', '', '', '', '每種獎品分開抽'],
+    ['加碼獎', '禮券', '40', '', '', '', '分開抽'],
+    ['', '保溫杯', '25'],
+    ['普獎', '盒', '10'],
+  ])
+  assert.equal(res.ok, true)
+  const id = byName(res)
+  assert.deepEqual(res.plan.draws, [
+    { kind: 'lottery', prizeId: id.普獎 },
+    { kind: 'lottery', prizeId: id.加碼獎, eachGift: true },
+    { kind: 'lottery', prizeId: id.頭獎 },
+  ])
+  assert.equal(res.plan.batchMax, 40, '一輪最多抽 40 位（禮券），不是整個獎項的 65 位')
+  assert.match(res.plan.warnings.join('\n'), /「頭獎」只有一種獎品.*分開抽/)
+  assert.match(describePlan(res.plan, { prizes: [], people: [] }), /抽法：.*「加碼獎」每種獎品分開抽/)
+})
+
+test('每種獎品分開抽又填了每輪抽幾位：提醒沒有用到；和接力寫在同一個獎項的不同列算衝突', () => {
+  const res = drawsOf([['加碼獎', '禮券', '4', '', '', '2', '每種獎品分開抽'], ['', '保溫杯', '2']])
+  assert.match(res.plan.warnings.join('\n'), /「加碼獎」.*分開抽.*每輪抽幾位.*沒有用到/)
+  assert.deepEqual(res.plan.draws, [{ kind: 'lottery', prizeId: byName(res).加碼獎, eachGift: true }])
+  const clash = drawsOf([['加碼獎', '禮券', '4', '', '', '', '分開抽'], ['加碼獎', '保溫杯', '2', '', '', '', '接力']])
+  assert.match(clash.reason, /第 3 列.*加碼獎.*不一樣/)
+  const mixed = drawsOf([['加碼獎', '禮券', '4', '', '', '', '分開抽'], ['加碼獎', '保溫杯', '2', '', '', '', '一般']])
+  assert.match(mixed.reason, /第 3 列.*加碼獎.*不一樣/)
+})

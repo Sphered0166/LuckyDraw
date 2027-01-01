@@ -190,7 +190,8 @@ function drawLine(plan: QuickImportPlan): string | null {
   const relays = (plan.draws ?? []).flatMap((draw) =>
     draw.kind === 'relay' ? [`接力抽獎${draw.title ? `「${draw.title}」` : ''}（${draw.prizeIds.map((id) => names.get(id)?.name).join('、')}）`] : [],
   )
-  const parts = [...relays, ...split]
+  const each = (plan.draws ?? []).flatMap((draw) => (draw.kind === 'lottery' && draw.eachGift ? [`「${names.get(draw.prizeId)?.name}」每種獎品分開抽`] : []))
+  const parts = [...relays, ...split, ...each]
   return parts.length ? `抽法：${parts.join('；')}；其餘獎項一次抽完。` : null
 }
 

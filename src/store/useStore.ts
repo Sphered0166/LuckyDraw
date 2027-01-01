@@ -23,7 +23,7 @@ import { listZones, normalizePrizeZones, parseZones, zonesOf } from '../lib/zone
 import { adoptZones, buildPerson, checkZoneName, editPerson, DEFAULT_ROSTER, mergeRoster, planZoneRename, renameZoneIn, zoneUsage, type PersonInput, type PersonResult } from '../lib/roster'
 import { demoPeople } from '../lib/csv'
 import { uid } from '../lib/random'
-import { checkGiftItems, giftProgress, giftTotal, normalizeGiftItems, type GiftProgress } from '../lib/gifts'
+import { checkGiftItems, giftProgress, giftTotal, isMultiGift, normalizeGiftItems, type GiftProgress } from '../lib/gifts'
 import { planVoid, type VoidOptions } from '../lib/voidPlan'
 import { DEFAULT_COPY } from '../lib/theme'
 import { BATCH_LIMIT, MAX_WINS_LIMIT } from '../lib/drawLimits'
@@ -866,7 +866,10 @@ function importedDrawSteps(prizes: readonly Prize[], draws: readonly DrawPlan[] 
   for (const draw of Array.isArray(draws) ? draws : []) {
     if (draw?.kind === 'lottery' && take(draw.prizeId)) {
       const batch = Math.floor(Number(draw.batch) || 0)
-      steps.push({ ...prizeStep(draw.prizeId), ...(batch > 0 ? { batch: Math.min(batch, BATCH_LIMIT) } : {}) })
+      const prize = prizes.find((p) => p.id === draw.prizeId)
+      // 每種獎品分開抽只對多種獎品的獎項有意義，而且這時不看每輪抽幾位
+      const how = draw.eachGift === true && prize && isMultiGift(prize) ? { eachGift: true } : batch > 0 ? { batch: Math.min(batch, BATCH_LIMIT) } : {}
+      steps.push({ ...prizeStep(draw.prizeId), ...how })
     } else if (draw?.kind === 'relay' && Array.isArray(draw.prizeIds)) {
       const prizeIds = draw.prizeIds.filter(take)
       if (!prizeIds.length) continue

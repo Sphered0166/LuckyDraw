@@ -50,7 +50,7 @@ test('流程：原本的抽獎環節（獎項已經不在）拿掉，簡報等�
   s().quickImport(PLAN)
   const flow = s().flow
   assert.deepEqual(flow.steps.map((step) => [step.kind, step.prizeId]), [
-    ['slides', null], ['lottery', 'n3'], ['lottery', 'n2'], ['lottery', 'n1'],
+    ['slides', null], ['lottery', 'n3'], ['lottery', 'n2'], ['lottery', 'n1'], ['ending', null],
   ])
   assert.equal(flow.activeStepId, null, '原本停在舊獎項的環節：回到還沒開始')
   assert.equal(s().selectedPrizeId, 'n3', '選中流程第一個要抽的獎（最小的獎），和第一次啟動時一樣')
@@ -99,6 +99,8 @@ test('計畫是空的或內容不對：不匯入', () => {
 
 /* ---------------- 抽法與抽獎規則 ---------------- */
 
+/** 抽獎結束頁固定在流程最後，新的抽獎環節排在它前面 */
+const ENDING = ['ending', null, undefined]
 const kinds = () => s().flow.steps.map((step) => [step.kind, step.kind === 'relay' ? step.relay.prizeIds.join('+') : step.prizeId, step.batch])
 
 test('計畫裡寫了怎麼抽：分輪的獎項帶著每輪抽幾位，接力的獎項合成一個接力環節，順序照計畫', () => {
@@ -111,7 +113,7 @@ test('計畫裡寫了怎麼抽：分輪的獎項帶著每輪抽幾位，接力�
     ],
   })
   assert.equal(res.ok, true)
-  assert.deepEqual(kinds(), [['slides', null, undefined], ['relay', 'n3', undefined], ['lottery', 'n2', 2], ['lottery', 'n1', undefined]])
+  assert.deepEqual(kinds(), [['slides', null, undefined], ['relay', 'n3', undefined], ['lottery', 'n2', 2], ['lottery', 'n1', undefined], ENDING])
   const relayStep = s().flow.steps[1]
   assert.deepEqual([relayStep.title, relayStep.relay], ['壓軸接力', { order: 'shuffle', zone: '資深', prizeIds: ['n3'] }])
   // 選中第一個一般抽獎的獎項，本輪人數照它的每輪抽幾位
@@ -130,7 +132,7 @@ test('計畫漏掉的獎項補成一般抽獎；計畫裡不存在或重複的�
       null,
     ],
   })
-  assert.deepEqual(kinds(), [['slides', null, undefined], ['lottery', 'n3', undefined], ['lottery', 'n1', undefined], ['lottery', 'n2', undefined]])
+  assert.deepEqual(kinds(), [['slides', null, undefined], ['lottery', 'n3', undefined], ['lottery', 'n1', undefined], ['lottery', 'n2', undefined], ENDING])
 })
 
 test('一輪要抽的人比「每輪人數上限」多：上限跟著調高，本輪人數才會是整批；原本比較高就不動', () => {
@@ -164,4 +166,26 @@ test('檔案裡的抽獎規則：每人最多中獎次數、得主名單排序�
 test('只匯入名單時，計畫裡的每輪上限不套用（沒有換獎項）', () => {
   s().quickImport({ prizes: null, people: PLAN.people, roster: PLAN.roster, batchMax: 500 })
   assert.equal(s().draw.batchMax, 30)
+})
+
+test('每種獎品分開抽：多種獎品的獎項帶著這個抽法，本輪人數是第一種獎品的份數；只有一種獎品的獎項不套用', () => {
+  const multi = prize('m1', '加碼獎', 5, { giftItems: [{ id: 'g1', name: '禮券', qty: 3 }, { id: 'g2', name: '保溫杯', qty: 2 }] })
+  const people = Array.from({ length: 8 }, (_, i) => person(`p${i}`, `員工${i}`))
+  const res = s().quickImport({
+    prizes: [prize('n1', '頭獎', 1), multi], people, roster: { hasId: true, hasDept: true, zones: [] },
+    draws: [{ kind: 'lottery', prizeId: 'm1', eachGift: true }, { kind: 'lottery', prizeId: 'n1', eachGift: true }],
+  })
+  assert.equal(res.ok, true)
+  assert.deepEqual(s().flow.steps.filter((step) => step.kind === 'lottery').map((step) => [step.prizeId, step.eachGift]), [['m1', true], ['n1', undefined]])
+  assert.equal(s().selectedPrizeId, 'm1')
+  assert.equal(s().batch, 3, '第一輪抽禮券 3 份')
+})
+
+test('流程裡已經有抽獎結束頁（改過標題）：留著，新的抽獎環節排在它前面', () => {
+  const ending = { ...slides, id: 'ending', kind: 'ending', title: '感謝大家', slideAssetIds: [] }
+  s().applyRemote({ flow: { steps: [slides, lottery('s-old2', 'old2'), ending], activeStepId: null, slideIndex: 0, prizesLoaded: true, endingLoaded: true } })
+  s().quickImport(PLAN)
+  assert.deepEqual(s().flow.steps.map((step) => [step.kind, step.title || step.prizeId]), [
+    ['slides', '開場簡報'], ['lottery', 'n3'], ['lottery', 'n2'], ['lottery', 'n1'], ['ending', '感謝大家'],
+  ])
 })

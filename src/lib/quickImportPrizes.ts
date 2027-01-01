@@ -9,12 +9,13 @@
 import type { GiftItem, Prize, RelayOrder } from '../store/types'
 import { NO_ZONE, nameKey, parseZones } from './zones.ts'
 import { BATCH_LIMIT } from './drawLimits.ts'
+import { isMultiGift } from './gifts.ts'
 import { slotsOf } from './slotCheck.ts'
 import { findHeader, hasContent, headerKey, isUnzonedWord, wholeNumber, type SheetRows, type Spelling } from './quickImportShared.ts'
 
 /** 流程裡的一個抽獎環節，照現場抽的順序（小獎先抽） */
 export type DrawPlan =
-  | { kind: 'lottery'; prizeId: string; batch?: number }
+  | { kind: 'lottery'; prizeId: string; batch?: number; /** 多種獎品一輪只抽一種 */ eachGift?: true }
   | { kind: 'relay'; title: string; order: RelayOrder; zone: string | null; prizeIds: string[] }
 
 export type PrizePart = {
@@ -58,18 +59,20 @@ function prizeColumns(row: readonly string[]): PrizeColumns | null {
 }
 
 /** 抽法：一般抽獎，或接力抽獎（order 為 null 代表只寫了「接力」，沒有指定出場順序） */
-type Method = { relay: false } | { relay: true; order: RelayOrder | null }
+type Method = { relay: false; each?: boolean } | { relay: true; order: RelayOrder | null }
 
 const NORMAL_WORDS = new Set(['一般', '一般抽獎', '批次', '批次抽獎', '一次抽完', '普通', 'normal', '隨機', '隨機抽獎', '電腦隨機', '電腦抽獎', '電腦隨機抽獎'])
 /** 流程編排畫面上的出場順序寫法：照抄過來不用再加「接力」兩個字 */
 const ORDER_ALIASES = new Map<string, RelayOrder>([['接力抽下一位', 'relay'], ['照名單順序', 'list'], ['第一抽隨機排序', 'shuffle']])
-export const METHOD_HINT = '一般、接力、接力（照名單順序）、接力（隨機排序）'
+export const METHOD_HINT = '一般、每種獎品分開抽、接力、接力（照名單順序）、接力（隨機排序）'
 
 /** 看不懂的寫法回傳 null */
 function parseMethod(text: string): Method | null {
   const key = text.normalize('NFKC').toLowerCase().replace(/[\s()（）:：·,，、]/g, '')
   const isRelay = /接力|relay/.test(key)
   if (NORMAL_WORDS.has(key) || (!isRelay && key.startsWith('一般'))) return { relay: false }
+  // 「每種獎品分開抽」「分開抽」：多種獎品的獎項一輪只抽一種
+  if (!isRelay && /分開抽|逐項抽/.test(key)) return { relay: false, each: true }
   const alias = ORDER_ALIASES.get(key)
   if (alias) return { relay: true, order: alias }
   // 沒寫「接力」就不猜：「隨機」多半是指一般的電腦隨機抽獎，當成接力會變成得主一位一位上台
@@ -82,7 +85,10 @@ function parseMethod(text: string): Method | null {
 }
 
 /** 只寫「接力」（沒指定出場順序）和任何一種接力都不衝突 */
-const sameMethod = (a: Method, b: Method) => a.relay === b.relay && (!a.relay || !b.relay || a.order === null || b.order === null || a.order === b.order)
+function sameMethod(a: Method, b: Method): boolean {
+  if (!a.relay || !b.relay) return !a.relay && !b.relay && !!a.each === !!b.each
+  return a.order === null || b.order === null || a.order === b.order
+}
 const isVague = (method: Method) => method.relay && method.order === null
 
 type PrizeDraft = {
@@ -238,8 +244,22 @@ function toPrize(draft: PrizeDraft, newId: () => string): Prize | string {
 
 type Planned = { draft: PrizeDraft; prize: Prize }
 
+/** 「每種獎品分開抽」的環節；只有一種獎品的獎項用不到，回傳 null 照一般抽獎處理 */
+function eachGiftDraw({ draft, prize }: Planned, warnings: string[]): (DrawPlan & { kind: 'lottery' }) | null {
+  if (draft.method?.relay !== false || !draft.method.each) return null
+  if (!isMultiGift(prize)) {
+    warnings.push(`「${prize.name}」只有一種獎品，「每種獎品分開抽」用不到，照一般抽獎處理`)
+    return null
+  }
+  if (draft.perRound !== null) warnings.push(`「${prize.name}」每種獎品分開抽，一輪抽一種，「每輪抽幾位」沒有用到`)
+  return { kind: 'lottery', prizeId: prize.id, eachGift: true }
+}
+
 /** 一般抽獎的環節：每輪抽幾位不小於名額就是一次抽完；一輪超過上限時照上限分輪 */
-function lotteryDraw({ draft, prize }: Planned, warnings: string[]): DrawPlan & { kind: 'lottery' } {
+function lotteryDraw(item: Planned, warnings: string[]): DrawPlan & { kind: 'lottery' } {
+  const each = eachGiftDraw(item, warnings)
+  if (each) return each
+  const { draft, prize } = item
   const slots = slotsOf(prize)
   const wanted = draft.perRound !== null && draft.perRound < slots ? draft.perRound : slots
   if (wanted > BATCH_LIMIT) {
@@ -310,6 +330,14 @@ function planDraws(planned: readonly Planned[], where: string): { draws: DrawPla
   return { draws: filled, warnings }
 }
 
+/** 這個環節一輪最多抽幾位：分開抽是份數最多的那一種獎品，接力一次一位 */
+function roundSize(draw: DrawPlan, prizes: readonly Prize[]): number {
+  if (draw.kind !== 'lottery') return 1
+  const prize = prizes.find((p) => p.id === draw.prizeId)!
+  if (draw.eachGift) return Math.min(BATCH_LIMIT, Math.max(1, ...(prize.giftItems ?? []).map((gift) => gift.qty)))
+  return draw.batch ?? slotsOf(prize)
+}
+
 export function planPrizes(sheet: SheetRows, spelling: Spelling, newId: () => string): PrizePart | string {
   const read = readPrizeRows(sheet, spelling)
   if (typeof read === 'string') return read
@@ -322,6 +350,5 @@ export function planPrizes(sheet: SheetRows, spelling: Spelling, newId: () => st
   const flow = planDraws(planned, `「${sheet.name}」工作表`)
   if (typeof flow === 'string') return flow
   const prizes = planned.map(({ prize }) => prize)
-  const perRound = flow.draws.map((draw) => (draw.kind === 'lottery' ? (draw.batch ?? slotsOf(prizes.find((p) => p.id === draw.prizeId)!)) : 1))
-  return { prizes, draws: flow.draws, batchMax: Math.max(1, ...perRound), warnings: [...read.warnings, ...flow.warnings] }
+  return { prizes, draws: flow.draws, batchMax: Math.max(1, ...flow.draws.map((draw) => roundSize(draw, prizes))), warnings: [...read.warnings, ...flow.warnings] }
 }
