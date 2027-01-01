@@ -16,10 +16,17 @@ import { createLiveTransport, type LiveTransport } from './liveTransport'
 
 export type Role = 'stage' | 'admin' | 'remote'
 
+/** 大螢幕全螢幕得主名單的分頁狀態：第幾頁（從 0 起算）、共幾頁、這一頁是哪些部門 */
+export type ShowcaseState = { page: number; pages: number; label: string }
+
 export type CmdKind =
   | { kind: 'fullscreen' }
   | { kind: 'sfx'; sfx: SfxKey }
   | { kind: 'bgm'; action: 'play' | 'pause' | 'toggle' }
+  /** 控制台或手機請大螢幕把得主名單翻到上一頁／下一頁 */
+  | { kind: 'showcasePage'; delta: -1 | 1 }
+  /** 大螢幕回報得主名單現在翻到哪一頁，控制台與手機才知道要不要顯示翻頁鈕 */
+  | ({ kind: 'showcaseState' } & ShowcaseState)
 
 /**
  * 這份快照的「來意」，決定接收方有沒有資格拿它覆蓋本地狀態。
@@ -91,6 +98,17 @@ const HOST_RANK: Record<Role, number> = { stage: 0, admin: 1, remote: 2 }
 /** 發現對方手上的狀態比較舊時，最快多久補報一次自己的狀態 */
 const CORRECTION_GAP = 1000
 const PHASES: readonly string[] = ['idle', 'rolling', 'done'] satisfies Phase[]
+const MAX_SHOWCASE_PAGES = 5000
+const MAX_SHOWCASE_LABEL = 120
+
+/** 大螢幕回報的分頁狀態；內容不對或只有一頁就當成沒有分頁 */
+function readShowcaseState(cmd: unknown): ShowcaseState | null {
+  const c = (cmd ?? {}) as Record<string, unknown>
+  const pages = Number(c.pages)
+  const page = Number(c.page)
+  if (!Number.isInteger(pages) || pages < 2 || pages > MAX_SHOWCASE_PAGES || !Number.isInteger(page) || page < 0 || page >= pages) return null
+  return { page, pages, label: typeof c.label === 'string' ? c.label.slice(0, MAX_SHOWCASE_LABEL) : '' }
+}
 
 /** 即時訊息來自網路上的其他裝置，內容不完整就不採用（少了 winners 會讓大螢幕整頁壞掉） */
 const isSnapshot = (value: unknown): value is LiveSnapshot => {
@@ -146,12 +164,16 @@ type LiveStore = {
   bgmPlaying: boolean
   /** 最後一次傳送/收到的指令，用於管理端回顯 */
   lastCmd: CmdKind | null
+  /** 大螢幕的得主名單正分成好幾頁時的狀態；沒有分頁時是 null */
+  showcase: ShowcaseState | null
 
   init: (role: Role) => () => void
   startDraw: () => void
   stopDraw: () => void
   resetLive: () => void
   sendCmd: (cmd: CmdKind) => void
+  /** 大螢幕呼叫：把得主名單的分頁狀態告訴其他視窗（null 代表沒有分頁） */
+  reportShowcase: (state: ShowcaseState | null) => void
   setBgmPlaying: (v: boolean) => void
 }
 
@@ -440,6 +462,9 @@ export const useLive = create<LiveStore>((set, get) => {
       case 'fullscreen':
         window.dispatchEvent(new CustomEvent('lucky-night:fullscreen'))
         break
+      case 'showcasePage':
+        if (cmd.delta === 1 || cmd.delta === -1) window.dispatchEvent(new CustomEvent('lucky-night:showcase-page', { detail: cmd.delta }))
+        break
     }
   }
 
@@ -512,6 +537,12 @@ export const useLive = create<LiveStore>((set, get) => {
       }
 
       case 'cmd':
+        if (!msg.cmd || typeof msg.cmd !== 'object') break
+        // 分頁狀態只認電腦上的視窗（大螢幕）回報的，也不算一次「指令」
+        if (msg.cmd.kind === 'showcaseState') {
+          if (msg._host === true) set({ showcase: readShowcaseState(msg.cmd) })
+          break
+        }
         set({ lastCmd: msg.cmd })
         if (get().role === 'stage') applyRemoteCmd(msg.cmd)
         break
@@ -529,6 +560,7 @@ export const useLive = create<LiveStore>((set, get) => {
     snapshot: emptySnapshot(),
     bgmPlaying: false,
     lastCmd: null,
+    showcase: null,
 
     init: (role) => {
       if (liveUnsub) return () => {}
@@ -563,7 +595,7 @@ export const useLive = create<LiveStore>((set, get) => {
         transport = null
         peerMap.clear()
         hosts.clear()
-        set({ ready: false, peers: [], role: null, snapshot: emptySnapshot() })
+        set({ ready: false, peers: [], role: null, snapshot: emptySnapshot(), showcase: null })
       }
     },
 
@@ -609,6 +641,12 @@ export const useLive = create<LiveStore>((set, get) => {
       set({ lastCmd: cmd })
       send({ t: 'cmd', from: CLIENT_ID, seq: nextSeq(), cmd })
       if (get().role === 'stage') applyRemoteCmd(cmd)
+    },
+
+    reportShowcase: (state) => {
+      const next = state && state.pages > 1 ? state : null
+      set({ showcase: next })
+      send({ t: 'cmd', from: CLIENT_ID, seq: nextSeq(), cmd: { kind: 'showcaseState', ...(next ?? { page: 0, pages: 0, label: '' }) } })
     },
 
     setBgmPlaying: (v) => set({ bgmPlaying: v }),

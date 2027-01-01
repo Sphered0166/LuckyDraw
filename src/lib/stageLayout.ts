@@ -257,6 +257,73 @@ function fitPageBest(
   return normal ?? compact
 }
 
+export type ShowcaseCapacityInput = Pick<StageWallLayoutInput, 'count' | 'width' | 'height' | 'isGrandDone' | 'hasGift' | 'showId'> & {
+  /** 指定頭像的可讀下限；不給就照畫面大小決定 */
+  minAvatar?: number
+}
+
+/**
+ * 全螢幕中獎名單一頁最多放得下幾個人（每張卡仍維持投影級的可讀大小）。
+ *
+ * 得主比這個數字多就要分頁。分頁時照部門排、同部門盡量放同一頁（見 winnerPages.ts），
+ * 每一頁的人數不一樣，所以這裡給的是「上限」，每一頁再各自用 computeStageWallLayout 算版面。
+ * 畫面小到連一個人都放不下可讀大小時回傳 count（不分頁，交給既有的縮小備援）。
+ */
+export function showcaseCapacity(input: ShowcaseCapacityInput): number {
+  const { count, width, height, isGrandDone = false, hasGift = false, showId = true } = input
+  if (count <= 0 || width <= 0 || height <= 0) return Math.max(1, count)
+  const sidePad = 10
+  const innerW = Math.max(80, width - sidePad * 2)
+  const innerH = Math.max(80, height - (isGrandDone ? 30 : 10) - 10)
+  const minAvatar = input.minAvatar ?? showcaseMinAvatarFor(width, height)
+  let capacity = 0
+  for (let n = 1; n <= count; n++) {
+    if (fitPageBest(n, innerW, innerH, sidePad, minAvatar, true, isGrandDone, 'showcase', hasGift, showId)) capacity = n
+    // 1~3 人用放大的英雄版面，窄畫面上可能反而比 4 人難放；過了 3 人之後放不下就是到頂了
+    else if (n > 3) break
+  }
+  return capacity || count
+}
+
+export type ShowcasePagingInput = ShowcaseCapacityInput & {
+  /** 分頁列佔掉的高度 */
+  pagerHeight: number
+}
+
+/**
+ * 全螢幕名單要不要分頁、分頁時一頁最多幾個人。height 是「不含分頁列」時名單可用的高度。
+ *
+ * 要不要分頁只看不含分頁列的高度：分頁列一出現名單就變矮，如果拿變矮後的高度再判斷一次，
+ * 可讀下限可能跟著放寬（見 showcaseMinAvatarFor）、變成一頁放得下，分頁列就會反覆出現又消失。
+ * 分頁時的容量用扣掉分頁列的高度算，可讀下限維持原本畫面的標準，而且一定比總人數少。
+ */
+export function showcasePaging(input: ShowcasePagingInput): { paged: boolean; capacity: number } {
+  const { pagerHeight, ...rest } = input
+  const full = showcaseCapacity(rest)
+  if (rest.count <= full) return { paged: false, capacity: full }
+  const minAvatar = rest.minAvatar ?? showcaseMinAvatarFor(rest.width, rest.height)
+  const shorter = showcaseCapacity({ ...rest, height: Math.max(1, rest.height - Math.max(0, pagerHeight)), minAvatar })
+  return { paged: true, capacity: Math.max(1, Math.min(full, shorter)) }
+}
+
+export type StageWallCapacityInput = Pick<StageWallLayoutInput, 'count' | 'width' | 'height' | 'isWinners' | 'isGrandDone' | 'hasGift' | 'showId'>
+
+/**
+ * 舞台中央的名字牆不用捲動最多排得下幾張卡（不超過 count）。
+ * 一輪抽很多人時名字牆只排出這麼多張做效果，完整名單看全螢幕名單；
+ * 畫面還沒量到、或連最小的版面都要捲動時回傳 count。
+ */
+export function stageWallCapacity(input: StageWallCapacityInput): number {
+  const { count, width, height } = input
+  if (count <= 0) return 0
+  if (width <= 0 || height <= 0) return count
+  for (let n = count; n >= 1; n--) {
+    const layout = computeStageWallLayout({ ...input, count: n, mode: 'stage' })
+    if (layout && !layout.scrollable) return n
+  }
+  return count
+}
+
 /**
  * 計算大螢幕席位牆最優分行/分頁與卡片尺寸。
  * 當容器尚未完成測量（width/height <= 0）時返回 null，由 CSS 備援樣式渲染。

@@ -14,6 +14,7 @@ import { giftLabel, winnerOf, winnerText } from '../lib/gifts'
 import { SFX_LABELS, playSfx } from '../lib/audio'
 import { toast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ShowcasePageControl } from '../components/ShowcasePageControl'
 import { Field, Section } from './ui'
 import type { SfxKey } from '../store/types'
 
@@ -213,6 +214,8 @@ export function ConsoleSection() {
                 : `本輪 ${effective} 個名額 < ${deptStrategy.groupCount} 個保底分組，將全隨機抽取${deptStrategy.uniqueDept ? '（本獎不重複部門）' : ''}`}
           </p>
         )}
+
+        <ShowcasePageControl variant="admin" />
 
         {previewWinners.length > 0 && (
           <div style={{ marginTop: 12 }}>

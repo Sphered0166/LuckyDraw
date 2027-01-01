@@ -14,6 +14,7 @@ import { giftLabel } from '../lib/gifts'
 import { isSamplePerson } from '../lib/sampleRoster'
 import { Section } from './ui'
 import { UpdateCard } from './UpdateCard'
+import { QuickImportCard } from './QuickImportCard'
 
 export function OverviewSection({ go }: { go: (key: string) => void }) {
   const people = useStore((s) => s.people)
@@ -168,6 +169,8 @@ export function OverviewSection({ go }: { go: (key: string) => void }) {
           </Link>
         </div>
       </Section>
+
+      <QuickImportCard />
 
       <SystemCard />
       <UpdateCard />

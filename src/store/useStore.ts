@@ -26,6 +26,10 @@ import { uid } from '../lib/random'
 import { checkGiftItems, giftProgress, giftTotal, normalizeGiftItems, type GiftProgress } from '../lib/gifts'
 import { planVoid, type VoidOptions } from '../lib/voidPlan'
 import { DEFAULT_COPY } from '../lib/theme'
+import { BATCH_LIMIT, MAX_WINS_LIMIT } from '../lib/drawLimits'
+import { WINNER_SORTS } from '../lib/winnerPages'
+import type { DrawPlan } from '../lib/quickImportPrizes'
+import type { ImportedSettings } from '../lib/quickImportSettings'
 
 /** 離線備援用的 localStorage key（同時也是舊版本的儲存位置，做了相容讀取） */
 export const STORAGE_KEY = 'lucky-night-v1'
@@ -422,9 +426,27 @@ type Actions = {
   resetAll: () => void
   /** 外部資料（後端 JSON / 備份檔案 / 另一個視窗）合併進 store */
   applyRemote: (patch: Partial<LotteryData>) => void
+  /**
+   * 快速匯入（Excel）：換上檔案裡的獎項、名單與分區；檔案裡沒有的部分（null）維持原樣。
+   * 換了獎項時，流程裡原本的抽獎環節一併拿掉，新獎項排在後面（小獎先抽）；簡報等其他環節留著。
+   * 已經有中獎記錄時不能匯入：記錄對應的是原本的獎項與名單。
+   */
+  quickImport: (plan: QuickImportData) => { ok: boolean; reason?: string }
   /** 匯入備份檔。舊版備份沒有名單設定與作廢清單，回到預設，不沿用目前活動的 */
   importBackup: (data: Partial<LotteryData>) => void
   exportData: () => LotteryData
+}
+
+export type QuickImportData = {
+  prizes: Prize[] | null
+  people: Person[] | null
+  roster: RosterSettings | null
+  /** 流程裡的抽獎環節，照現場抽的順序；沒給就是每個獎項一個一般抽獎環節、小獎先抽 */
+  draws?: readonly DrawPlan[] | null
+  /** 一輪最多要抽幾位：「每輪人數上限」比它小就調高 */
+  batchMax?: number | null
+  /** 要改的抽獎規則 */
+  settings?: ImportedSettings | null
 }
 
 export type LotteryStore = LotteryData & Actions
@@ -776,6 +798,30 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       }
     }),
 
+  quickImport: (plan) => {
+    const s = get()
+    if (s.records.length || s.voided.length) {
+      return { ok: false, reason: '已經有中獎記錄（或作廢的記錄），不能匯入。請先到「中獎記錄」匯出名單，再清空記錄' }
+    }
+    const prizes = plan.prizes?.length ? normalizePrizes(plan.prizes) : null
+    const people = plan.people?.length ? plan.people : null
+    if (!prizes && !people) return { ok: false, reason: '檔案裡沒有可以匯入的獎項或名單' }
+
+    const roster = !people ? s.roster : plan.roster ? mergeRoster(s.roster, plan.roster) : adoptZones(s.roster, people)
+    const drawSteps = prizes ? importedDrawSteps(prizes, plan.draws) : []
+    const flow = prizes
+      ? normalizeFlow({ ...s.flow, activeStepId: null, slideIndex: 0, steps: [...s.flow.steps.filter((step) => !isDrawStep(step)), ...drawSteps] }, prizes)
+      : s.flow
+    const draw = importedDraw(s.draw, plan)
+    const next = { prizes: prizes ?? s.prizes, people: people ?? s.people, flow, draw }
+    // 選中流程裡第一個一般抽獎的獎項（通常是最小的獎）：從控制台或手機按開始時，抽的是選中的獎項
+    const firstLottery = drawSteps.find((step) => step.kind === 'lottery')?.prizeId
+    const selectedPrizeId = prizes ? (firstLottery ?? prizes[prizes.length - 1].id) : s.selectedPrizeId
+    const batch = prizes ? autoBatchFor({ ...s, ...next }, selectedPrizeId) : followBatch(s, { ...s, ...next })
+    set({ ...next, roster, selectedPrizeId, batch })
+    return { ok: true }
+  },
+
   importBackup: (data) => {
     const backup: Partial<LotteryData> = data && typeof data === 'object' ? data : {}
     // 備份裡沒有的中獎記錄、作廢清單都當成空的：匯入是整份取代，不能留著目前活動的
@@ -807,6 +853,44 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     }
   },
 }))
+
+/**
+ * 快速匯入的抽獎環節。計畫裡沒寫到的獎項（或沒有計畫）各補一個一般抽獎環節：
+ * 獎項清單由大獎排到小獎，現場通常由小獎抽到大獎，所以倒著排（和第一次啟動時的排法一樣）。
+ */
+function importedDrawSteps(prizes: readonly Prize[], draws: readonly DrawPlan[] | null | undefined): FlowStep[] {
+  const known = new Set(prizes.map((p) => p.id))
+  const placed = new Set<string>()
+  const take = (id: unknown): id is string => typeof id === 'string' && known.has(id) && !placed.has(id) && !!placed.add(id)
+  const steps: FlowStep[] = []
+  for (const draw of Array.isArray(draws) ? draws : []) {
+    if (draw?.kind === 'lottery' && take(draw.prizeId)) {
+      const batch = Math.floor(Number(draw.batch) || 0)
+      steps.push({ ...prizeStep(draw.prizeId), ...(batch > 0 ? { batch: Math.min(batch, BATCH_LIMIT) } : {}) })
+    } else if (draw?.kind === 'relay' && Array.isArray(draw.prizeIds)) {
+      const prizeIds = draw.prizeIds.filter(take)
+      if (!prizeIds.length) continue
+      const relay = normalizeRelayConfig({ order: draw.order, zone: draw.zone || null, prizeIds }, prizes)
+      const title = typeof draw.title === 'string' ? draw.title.slice(0, 40) : ''
+      steps.push({ ...prizeStep(prizeIds[0], `relay-${prizeIds[0]}`), kind: 'relay', title, prizeId: null, relay })
+    }
+  }
+  const rest = prizes.filter((p) => !placed.has(p.id)).reverse().map((p) => prizeStep(p.id))
+  return [...rest, ...steps]
+}
+
+/** 快速匯入之後的抽獎規則：檔案有寫的照檔案；「每輪人數上限」只會調高，不會調低 */
+function importedDraw(draw: DrawSettings, plan: QuickImportData): DrawSettings {
+  const wins = Math.floor(Number(plan.settings?.maxWinsPerPerson))
+  const sort = plan.settings?.winnerSort
+  const needed = Math.min(BATCH_LIMIT, Math.floor(Number(plan.prizes?.length ? plan.batchMax : 0)) || 0)
+  return {
+    ...draw,
+    ...(wins >= 1 && wins <= MAX_WINS_LIMIT ? { maxWinsPerPerson: wins } : {}),
+    ...(sort && WINNER_SORTS.includes(sort) ? { winnerSort: sort } : {}),
+    batchMax: Math.max(draw.batchMax, needed),
+  }
+}
 
 /**
  * 選中的獎項被刪掉、換成另一個時，本輪人數要照新的獎項重算並一起存檔：

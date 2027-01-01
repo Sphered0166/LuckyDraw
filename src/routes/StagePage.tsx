@@ -21,7 +21,9 @@ import { StageSchedule } from '../components/StageSchedule'
 import { EmptySeat, PersonCard } from '../components/PersonCard'
 import { Confetti, type ConfettiTier } from '../components/Confetti'
 import { BUILTIN_EFFECT_VIDEOS, effectivePrizeTier, resolvePrizeEffect } from '../lib/prizeEffect'
-import { computeStageWallLayout, type StageWallLayout } from '../lib/stageLayout'
+import { computeStageWallLayout, stageWallCapacity, type StageWallLayout } from '../lib/stageLayout'
+import { useShowcasePages } from '../hooks/useShowcasePages'
+import { ShowcasePager } from '../components/ShowcasePager'
 import { toast } from '../components/Toast'
 import { giftLabel, giftProgress, isMultiGift, nextGifts, winnerOf } from '../lib/gifts'
 import type { Person, Winner } from '../store/types'
@@ -52,6 +54,15 @@ function densityOf(n: number): 'l' | 'm' | 's' | 'xs' | 'xxs' {
   if (n <= 36) return 'xs'
   return 'xxs'
 }
+
+/**
+ * 舞台中央的名字牆最多排出幾張卡（實際還會再縮到不用捲動的張數）。
+ * 一輪抽很多人（例如一千位）時，滾動與待機只排出一部分做效果；
+ * 完整的得主名單在揭曉後的全螢幕名單分頁顯示（見 useShowcasePages）。
+ */
+const WALL_PREVIEW_MAX = 60
+/** 控制台與手機遙控翻頁的最短間隔 */
+const REMOTE_TURN_GAP_MS = 250
 
 export default function StagePage() {
   /* ---------------- 資料 ---------------- */
@@ -146,7 +157,7 @@ export default function StagePage() {
 
   useEffect(() => {
     if (phase === 'rolling') {
-      const n = Math.min(snapshot.batch, rollingPool.length)
+      const n = Math.min(snapshot.batch, rollingPool.length, WALL_PREVIEW_MAX)
       if (n <= 0) {
         setRollingNames([])
         return
@@ -308,6 +319,8 @@ export default function StagePage() {
   const [dismissedRoundId, setDismissedRoundId] = useState<string | null>(null)
   const [manualShowcaseOpen, setManualShowcaseOpen] = useState(false)
   const [showcasePage, setShowcasePage] = useState(0)
+  /** 得主名單還有下一頁時翻頁並回傳 true；分頁在下面才算得出來，先留一個位置給快捷鍵用 */
+  const nextShowcasePage = useRef<() => boolean>(() => false)
 
   const closeShowcase = useCallback(() => {
     setManualShowcaseOpen(false)
@@ -376,6 +389,8 @@ export default function StagePage() {
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) {
+          // 得主名單分成好幾頁：空白鍵先一頁一頁看完，看到最後一頁才接著做下面的事
+          if (showcaseOpen && nextShowcasePage.current()) return
           // 抽完最後一輪：第一下先收起得主名單，再按一下才前往下一環節
           if (showcaseOpen && !canDraw) {
             closeShowcase()
@@ -418,14 +433,36 @@ export default function StagePage() {
   const reviewingWinners = !standby && phase === 'idle' && remaining === 0 && prizeWinners.length > 0
 
   const activeNames: Winner[] = phase === 'done' ? snapshot.winners : rollingNames
+  const wallViewportRef = useRef<HTMLDivElement>(null)
+  const [wallViewport, setWallViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+  const isWinnerWall = phase === 'done' || reviewingWinners
+  const wallSource = reviewingWinners ? prizeWinners : activeNames
+  const wallHasGift = isWinnerWall && wallSource.some((p) => p.gift)
+  /** 名字牆不用捲動最多排得下幾張 */
+  const wallCap = useMemo(
+    () =>
+      stageWallCapacity({
+        count: WALL_PREVIEW_MAX,
+        width: wallViewport.width,
+        height: wallViewport.height,
+        isWinners: isWinnerWall,
+        isGrandDone: isWinnerWall && effectivePrizeTier(displayPrize) === 'grand',
+        hasGift: wallHasGift,
+        showId: rosterHasId,
+      }),
+    [wallViewport.width, wallViewport.height, isWinnerWall, displayPrize, wallHasGift, rosterHasId],
+  )
+  /** 名字牆上排出來的人：人太多時只排前面一部分，完整名單看全螢幕名單 */
+  const wallPeople = useMemo(() => wallSource.slice(0, wallCap), [wallSource, wallCap])
+  /** 這一輪（或回看的獎項）實際有幾位，可能比名字牆排出來的多 */
+  const wallTotal = phase === 'rolling' ? snapshot.batch : phase === 'done' ? snapshot.winners.length : reviewingWinners ? prizeWinners.length : effectiveBatch
+  const wallTrimmed = !standby && wallTotal > wallCap
 
   /** 名字牆上的席位數：待機回看時展示已中獎人數，否則等於本輪可抽人數 / 揭曉人數 */
   const seats =
-    phase === 'idle'
-      ? reviewingWinners
-        ? prizeWinners.length
-        : standby ? 0 : effectiveBatch
-      : activeNames.length
+    phase === 'idle' && !reviewingWinners
+      ? standby ? 0 : Math.min(effectiveBatch, wallCap)
+      : wallPeople.length
 
   const roundLabel = useMemo(() => {
     if (reviewingWinners) return `已揭曉 ${prizeWinners.length} 人`
@@ -442,17 +479,19 @@ export default function StagePage() {
           ? '本獎項已全部揭曉'
           : '好運，即將揭曉'
 
+  /** 揭曉後名字牆只排得下一部分時，提醒還有完整名單可看 */
+  const trimmedNote = phase === 'done' && wallTrimmed ? `本輪共 ${wallTotal} 位得主，按 Enter 看全部` : ''
   const drawHint =
     phase === 'rolling'
-      ? draw.autoStopSeconds > 0
+      ? `${wallTrimmed ? `正在抽出 ${wallTotal} 位 · ` : ''}${draw.autoStopSeconds > 0
         ? `幸運流轉中 · ${autoStopLeft || 1} 秒後自動揭曉`
         : stopReady
           ? '按空格鍵或點選停止，揭曉幸運名單'
-          : '幸運正在匯聚，請稍候…'
+          : '幸運正在匯聚，請稍候…'}`
       : reviewingWinners
         ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · ${moveOn ? '按空格鍵或點選，進入下一環節' : '可切換其他獎項繼續抽獎'}`
         : moveOn
-          ? `${blockReason} · 按空格鍵或點選，進入下一環節`
+          ? `${trimmedNote || blockReason} · 按空格鍵或點選，進入下一環節`
           : !canDraw
             ? `${blockReason} · 可在管理端調大名額或切換獎項`
             : unassigned
@@ -460,8 +499,8 @@ export default function StagePage() {
               : standby && resuming && flowTarget
                 ? `上次進行到這裡：第 ${flow.steps.indexOf(flowTarget) + 1} 步「${stepTitle(flowTarget, prizes)}」`
                 : phase === 'done'
-                  ? '這一刻，幸運屬於你'
-                  : '虛位以待，準備好迎接屬於你的高光時刻'
+                  ? trimmedNote ? `${trimmedNote}（也可以點選名單）` : '這一刻，幸運屬於你'
+                  : wallTrimmed ? `本輪一次抽出 ${wallTotal} 位，揭曉後分頁顯示` : '虛位以待，準備好迎接屬於你的高光時刻'
 
   const needGesture = bgm.blocked
 
@@ -567,8 +606,6 @@ export default function StagePage() {
   }, [showArenaBgVideo, showShowcaseBgVideo, bgVideoSrc, prizeEffect.muted])
 
   /* ---------------- 席位牆 2D 自適應尺寸（同時適配寬/高、視窗/全螢幕、任意中獎人數） ---------------- */
-  const wallViewportRef = useRef<HTMLDivElement>(null)
-  const [wallViewport, setWallViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
 
   useLayoutEffect(() => {
     const el = wallViewportRef.current
@@ -588,7 +625,6 @@ export default function StagePage() {
     return () => observer.disconnect()
   }, [!relay, ending])
 
-  const isWinnerWall = phase === 'done' || reviewingWinners
   const wallLayout = useMemo(
     () =>
       computeStageWallLayout({
@@ -597,16 +633,19 @@ export default function StagePage() {
         height: wallViewport.height,
         isWinners: isWinnerWall,
         isGrandDone: grandDone,
-        hasGift: isWinnerWall && showcasePeople.some((p) => p.gift),
+        hasGift: wallHasGift,
         showId: rosterHasId,
       }),
-    [showcasePeople, seats, wallViewport.width, wallViewport.height, isWinnerWall, grandDone, rosterHasId],
+    [wallHasGift, seats, wallViewport.width, wallViewport.height, isWinnerWall, grandDone, rosterHasId],
   )
 
   const wallStyle = useMemo(() => wallStyleFromLayout(wallLayout), [wallLayout])
 
   const showcaseViewportRef = useRef<HTMLDivElement>(null)
+  const showcaseBodyRef = useRef<HTMLDivElement>(null)
   const [showcaseViewport, setShowcaseViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+  /** 分頁列加名單的總高度，與分頁列本身的高度（沒出現是 0） */
+  const [showcaseArea, setShowcaseArea] = useState<{ height: number; pager: number }>({ height: 0, pager: 0 })
 
   useLayoutEffect(() => {
     if (!showcaseActive) return
@@ -616,40 +655,70 @@ export default function StagePage() {
       const w = Math.floor(el.clientWidth)
       const h = Math.floor(el.clientHeight)
       setShowcaseViewport((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
+      const body = showcaseBodyRef.current
+      const pagerEl = body?.querySelector<HTMLElement>('.winner-showcase-pager')
+      const area = { height: Math.floor(body?.clientHeight ?? h), pager: pagerEl ? Math.ceil(pagerEl.offsetHeight) : 0 }
+      setShowcaseArea((prev) => (prev.height === area.height && prev.pager === area.pager ? prev : area))
     }
     sync()
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', sync)
       return () => window.removeEventListener('resize', sync)
     }
+    // 分頁列出現或消失時名單的高度會變，所以只要盯著名單與整塊區域就夠了
     const observer = new ResizeObserver(sync)
     observer.observe(el)
+    if (showcaseBodyRef.current) observer.observe(showcaseBodyRef.current)
     return () => observer.disconnect()
   }, [showcaseActive])
 
-  const showcaseLayout = useMemo(
-    () =>
-      showcaseActive
-        ? computeStageWallLayout({
-            count: Math.max(1, showcasePeople.length),
-            width: showcaseViewport.width,
-            height: showcaseViewport.height,
-            isWinners: !isTierFullscreenRolling,
-            isGrandDone: grandDone,
-            mode: 'showcase',
-            hasGift: showcasePeople.some((p) => p.gift),
-            showId: rosterHasId,
-          })
-        : null,
-    [showcaseActive, showcasePeople, showcaseViewport.width, showcaseViewport.height, isTierFullscreenRolling, grandDone, rosterHasId],
+  // 一頁放不下時照「得主名單排序」的設定排好、分頁；每一頁各自算版面
+  const showcasePages = useShowcasePages({
+    active: showcaseActive,
+    rolling: isTierFullscreenRolling,
+    people: showcasePeople,
+    viewport: showcaseViewport,
+    area: showcaseArea,
+    isGrandDone: grandDone,
+    page: showcasePage,
+  })
+  const showcaseLayout = showcasePages.layout
+  const totalShowcasePages = showcasePages.total
+  const safeShowcasePage = showcasePages.page
+  const visibleShowcasePeople = showcasePages.people
+  const showcasePaged = showcaseActive && !isTierFullscreenRolling && totalShowcasePages > 1
+
+  /** 翻頁：到第一頁或最後一頁就停住 */
+  const turnShowcasePage = useCallback(
+    (delta: -1 | 1) => setShowcasePage((p) => Math.max(0, Math.min(totalShowcasePages - 1, Math.min(p, totalShowcasePages - 1) + delta))),
+    [totalShowcasePages],
   )
-  const totalShowcasePages = isTierFullscreenRolling ? 1 : (showcaseLayout?.pageCount ?? 1)
-  const safeShowcasePage = Math.min(showcasePage, Math.max(0, totalShowcasePages - 1))
-  const visibleShowcasePeople = useMemo(() => {
-    if (isTierFullscreenRolling || !showcaseLayout || showcaseLayout.pageCount <= 1) return showcasePeople
-    const start = safeShowcasePage * showcaseLayout.perPage
-    return showcasePeople.slice(start, start + showcaseLayout.perPage)
-  }, [isTierFullscreenRolling, showcaseLayout, showcasePeople, safeShowcasePage])
+  nextShowcasePage.current = () => {
+    if (!showcasePaged || safeShowcasePage >= totalShowcasePages - 1) return false
+    turnShowcasePage(1)
+    return true
+  }
+
+  // 控制台或手機按了「上一頁／下一頁」；連續送來的只算一次，免得投影畫面被翻得來回跳
+  const lastRemoteTurn = useRef(0)
+  useEffect(() => {
+    if (!showcasePaged) return
+    const onRemoteTurn = (e: Event) => {
+      const now = Date.now()
+      if (now - lastRemoteTurn.current < REMOTE_TURN_GAP_MS) return
+      lastRemoteTurn.current = now
+      turnShowcasePage((e as CustomEvent<-1 | 1>).detail === -1 ? -1 : 1)
+    }
+    window.addEventListener('lucky-night:showcase-page', onRemoteTurn)
+    return () => window.removeEventListener('lucky-night:showcase-page', onRemoteTurn)
+  }, [showcasePaged, turnShowcasePage])
+
+  // 把分頁狀態告訴控制台與手機；有新的視窗連上來時再說一次
+  const reportShowcase = useLive((s) => s.reportShowcase)
+  const peerCount = peers.length
+  useEffect(() => {
+    reportShowcase(showcasePaged ? { page: safeShowcasePage, pages: totalShowcasePages, label: showcasePages.label } : null)
+  }, [reportShowcase, showcasePaged, safeShowcasePage, totalShowcasePages, showcasePages.label, peerCount])
 
   const showcaseWallStyle = useMemo(() => wallStyleFromLayout(showcaseLayout), [showcaseLayout])
   const showcaseRevealStep = useMemo(() => {
@@ -669,11 +738,15 @@ export default function StagePage() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
         setShowcasePage((p) => (p + 1) % totalShowcasePages)
+      } else if (e.key === 'PageUp' || e.key === 'PageDown') {
+        // 簡報筆的上一頁／下一頁
+        e.preventDefault()
+        turnShowcasePage(e.key === 'PageUp' ? -1 : 1)
       }
     }
     window.addEventListener('keydown', onPageKey)
     return () => window.removeEventListener('keydown', onPageKey)
-  }, [showcaseActive, totalShowcasePages])
+  }, [showcaseActive, totalShowcasePages, turnShowcasePage])
   const arenaClass = [
     'arena',
     grandRolling && 'grand-rolling',
@@ -915,7 +988,7 @@ export default function StagePage() {
                         ? Array.from({ length: seats }, (_, i) => (
                             <EmptySeat key={`seat-${i}`} delay={i * 70} />
                           ))
-                        : (reviewingWinners ? prizeWinners : activeNames).map((person, i) => (
+                        : wallPeople.map((person, i) => (
                             /*
                               滾動/揭曉態用下標做 key 避免節點頻繁解除安裝閃爍；
                               切回已抽完獎項回看時帶 prizeId 與 person.id，立即展示不重播入場延遲。
@@ -1150,10 +1223,15 @@ export default function StagePage() {
                   ? draw.autoStopSeconds > 0
                     ? `幸運流轉中 · ${autoStopLeft || 1} 秒後揭曉`
                     : '幸運正在流轉'
-                  : `共 ${showcasePeople.length} 人${totalShowcasePages > 1 ? ` · 第 ${safeShowcasePage + 1} / ${totalShowcasePages} 頁` : ''}`}
+                  : `共 ${showcasePeople.length} 人`}
               </span>
             </h2>
           </header>
+
+          <div className="winner-showcase-body" ref={showcaseBodyRef}>
+          {showcasePaged && (
+            <ShowcasePager page={safeShowcasePage} total={totalShowcasePages} label={showcasePages.label} onTurn={turnShowcasePage} />
+          )}
 
           <div
             className="winner-showcase-viewport"
@@ -1184,6 +1262,7 @@ export default function StagePage() {
                 />
               ))}
             </div>
+          </div>
           </div>
         </div>
       )}

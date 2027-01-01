@@ -193,6 +193,9 @@ export type BackgroundSettings = {
   spotlight: boolean
 }
 
+/** 得主名單一頁放不下、要分頁時照什麼排：部門、工號、姓名、分區，或維持抽出的順序 */
+export type WinnerSort = 'dept' | 'id' | 'name' | 'zone' | 'draw'
+
 export type DrawSettings = {
   /**
    * 每輪抽取人數上限（hi現場式硬限制）。
@@ -221,6 +224,11 @@ export type DrawSettings = {
    * 名額不足覆蓋所有部門時自動失效（退回純隨機）。
    */
   deptCoverage: boolean
+  /**
+   * 得主名單分頁時的排序（見 src/lib/winnerPages.ts）。沒有這個欄位時照部門；
+   * 名單沒有那個欄位（例如沒有部門欄）會自動改用下一個有的。
+   */
+  winnerSort?: WinnerSort
 }
 
 export type StageCopy = {

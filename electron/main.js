@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createDisplayWindows } from './display-windows.js'
 import { createUnsavedGuard } from './unsaved-guard.js'
+import { createPdfRenderer } from './pdf.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '星耀之夜抽獎系統'
@@ -186,6 +187,7 @@ async function boot() {
   process.env.LUCKY_NIGHT_DATA_DIR = path.join(app.getPath('userData'), 'data')
   const { startServer } = await import('../server/index.js')
   const {
+    setPdfRenderer,
     setPresentationFocusHandler,
     stopPresentations,
   } = await import('../server/api.js')
@@ -196,6 +198,11 @@ async function boot() {
   const started = await startEmbeddedServer(startServer)
   server = started.server
   baseUrl = `http://127.0.0.1:${started.port}`
+  // 中獎名單的 PDF：由這個程式的 Chromium 把伺服器的列印頁轉出來；結束程式時不再接新的
+  setPdfRenderer(createPdfRenderer({
+    BrowserWindow,
+    getUrl: (shared) => (quitting || !baseUrl ? '' : `${baseUrl}/api/report/print${shared ? '?scope=shared' : ''}`),
+  }))
 
   installMenu()
   displayWindows.openStage()

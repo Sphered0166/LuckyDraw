@@ -12,6 +12,7 @@ import type { WinRecord } from '../store/types'
 import { Section } from './ui'
 import { VoidRecordDialog, type VoidChoice } from './VoidRecordDialog'
 import { VoidedList } from './VoidedList'
+import { RecordDownloads } from './RecordDownloads'
 
 export function RecordsSection() {
   const savedRecords = useStore((s) => s.records)
@@ -92,6 +93,7 @@ export function RecordsSection() {
         sub={`共 ${records.length} 位幸運得主 · ${roundCount(records)} 輪抽獎${voided.length ? ` · 已作廢 ${voided.length} 筆` : ''}`}
         actions={
           <>
+            <RecordDownloads />
             <button
               type="button"
               className="btn btn-outline btn-sm"
@@ -101,7 +103,7 @@ export function RecordsSection() {
                 toast('已匯出中獎名單 CSV')
               }}
             >
-              ↓ 匯出中獎名單
+              ↓ CSV
             </button>
             <button
               type="button"

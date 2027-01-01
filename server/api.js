@@ -32,13 +32,15 @@ import {
 import { RelayError, relayAction, relayRefresh, relayView, relayViewFresh, resetRelay } from './relay.js'
 import { scopeRemotePatch } from './remote-scope.js'
 import { VoidError, voidRecords } from './void.js'
+import { handleReportApi, setPdfRenderer } from './report-api.js'
+import { handleQuickImportApi } from './quick-import-api.js'
 import {
   handleUpdaterApi,
   notifyUpdaterState,
   setUpdaterController,
 } from './updater.js'
 
-export { notifyUpdaterState, setPresentationFocusHandler, setUpdaterController, stopPresentations }
+export { notifyUpdaterState, setPdfRenderer, setPresentationFocusHandler, setUpdaterController, stopPresentations }
 
 const JSON_LIMIT = 32 * 1024 * 1024
 /** 遙控裝置只會送流程位置與一輪得主，用不到整份名單的容量 */
@@ -140,6 +142,10 @@ export async function handleApi(req, res) {
       sendJson(res, 200, { ok: true, authorized: true, isLocal: false })
       return true
     }
+
+    /* ---------------- 中獎名單下載 ---------------- */
+    // 排在遙控的鑑權門檻之前：掃碼下載名單的手機沒有、也不需要配對碼，改看名單自己的分享碼
+    if (pathname.startsWith('/api/report/')) return await handleReportApi(req, res, url, pathname)
 
     /* ---------------- 區域網路遙控鑑權門檻 ---------------- */
     if (!auth.ok) {
@@ -264,6 +270,11 @@ export async function handleApi(req, res) {
         sendJson(res, error.status, { error: error.message })
       }
       return true
+    }
+
+    /* ---------------- 快速匯入（Excel） ---------------- */
+    if (pathname.startsWith('/api/quick-import/')) {
+      if (await handleQuickImportApi(req, res, pathname, auth)) return true
     }
 
     /* ---------------- 接力抽獎 ---------------- */

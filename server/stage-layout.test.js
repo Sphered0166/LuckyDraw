@@ -132,3 +132,59 @@ test('全解析度遍歷驗證：不越界且無孤兒尾行', () => {
     }
   }
 })
+
+test('全螢幕名單一頁的容量：剛好放得下的人數是一頁、多一個人就要分頁；畫面越大放越多', async () => {
+  const { showcaseCapacity } = await import('../src/lib/stageLayout.ts')
+  const sizes = [[1840, 950], [1220, 610], [2500, 1300], [900, 1400]]
+  for (const [width, height] of sizes) {
+    const capacity = showcaseCapacity({ count: 1000, width, height })
+    assert.ok(capacity >= 12 && capacity < 400, `${width}x${height} 容量 ${capacity}`)
+    const full = computeStageWallLayout({ count: capacity, width, height, isWinners: true, mode: 'showcase' })
+    assert.equal(full.pageCount, 1)
+    assert.ok(full.avatarSize >= showcaseMinAvatarFor(width, height))
+    assert.ok(computeStageWallLayout({ count: capacity + 1, width, height, isWinners: true, mode: 'showcase' }).pageCount > 1)
+    // 容量以內的任何人數都是一頁（部門人數不一，每一頁各自排版）
+    for (let n = 1; n <= capacity; n++) {
+      assert.equal(computeStageWallLayout({ count: n, width, height, isWinners: true, mode: 'showcase' }).pageCount, 1, `${n} 人`)
+    }
+  }
+  assert.ok(showcaseCapacity({ count: 1000, width: 2500, height: 1300 }) > showcaseCapacity({ count: 1000, width: 1220, height: 610 }))
+  // 多種獎品要多顯示兩行獎品名稱，放得比較少
+  assert.ok(showcaseCapacity({ count: 1000, width: 1840, height: 950, hasGift: true }) < showcaseCapacity({ count: 1000, width: 1840, height: 950 }))
+})
+
+test('容量不會超過實際人數；畫面還沒量到或小到放不下時不分頁', async () => {
+  const { showcaseCapacity } = await import('../src/lib/stageLayout.ts')
+  assert.equal(showcaseCapacity({ count: 5, width: 1840, height: 950 }), 5)
+  assert.equal(showcaseCapacity({ count: 50, width: 0, height: 0 }), 50)
+  assert.equal(showcaseCapacity({ count: 50, width: 60, height: 40 }), 50)
+  assert.equal(showcaseCapacity({ count: 0, width: 1840, height: 950 }), 1)
+})
+
+test('舞台名字牆不捲動的容量：排得下就是全部，排不下就只排到不用捲動的張數', async () => {
+  const { stageWallCapacity } = await import('../src/lib/stageLayout.ts')
+  assert.equal(stageWallCapacity({ count: 10, width: 950, height: 300, isWinners: false }), 10)
+  const cap = stageWallCapacity({ count: 60, width: 950, height: 300, isWinners: false })
+  assert.ok(cap >= 20 && cap < 60, `950x300 容量 ${cap}`)
+  assert.equal(computeStageWallLayout({ count: cap, width: 950, height: 300, isWinners: false }).scrollable, false)
+  assert.equal(computeStageWallLayout({ count: cap + 1, width: 950, height: 300, isWinners: false }).scrollable, true)
+  assert.equal(stageWallCapacity({ count: 60, width: 0, height: 0, isWinners: false }), 60)
+  assert.equal(stageWallCapacity({ count: 0, width: 950, height: 300, isWinners: false }), 0)
+})
+
+test('要不要分頁只看不含分頁列的高度：分頁列出現後畫面變矮、可讀下限跟著放寬，也不會又變回一頁', async () => {
+  const { showcasePaging, showcaseCapacity } = await import('../src/lib/stageLayout.ts')
+  // 審查時找到的情況：1536 寬，710 高放 55 人；扣掉分頁列掉到 680 以下，頭像下限從 96 放寬到 82，反而放得下 65 人
+  assert.ok(showcaseCapacity({ count: 200, width: 1536, height: 650 }) > showcaseCapacity({ count: 200, width: 1536, height: 710 }))
+  for (let height = 640; height <= 780; height += 10) {
+    for (const pagerHeight of [60, 80, 100]) {
+      const full = showcaseCapacity({ count: 200, width: 1536, height })
+      for (const count of [full, full + 1, full + 5, 200]) {
+        const res = showcasePaging({ count, width: 1536, height, pagerHeight })
+        assert.equal(res.paged, count > full, `高 ${height}、分頁列 ${pagerHeight}、${count} 人`)
+        if (res.paged) assert.ok(res.capacity >= 1 && res.capacity < count && res.capacity <= full, `高 ${height}：每頁 ${res.capacity}`)
+      }
+    }
+  }
+  assert.deepEqual(showcasePaging({ count: 5, width: 0, height: 0, pagerHeight: 80 }), { paged: false, capacity: 5 })
+})

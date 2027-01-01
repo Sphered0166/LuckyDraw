@@ -92,6 +92,9 @@ const HEADER_ALIASES: Record<string, Column> = {
   工号: 'id', 员工工号: 'id', 员工编号: 'id', 编号: 'id', 序号: 'id', 账号: 'id',
 }
 
+/** 流水號性質的表頭；有別的工號欄時不採用 */
+const ORDINAL_HEADERS = new Set(['序號', '編號', 'no', '序号', '编号'])
+
 /** 表頭單元格正規化：去空白、去下劃線、統一小寫 */
 const normalizeHeader = (cell: string) => cell.trim().toLowerCase().replace(/[\s_\-/]+/g, '')
 
@@ -101,17 +104,27 @@ type ColumnMap = Record<Column, number>
  * 嘗試把一行當表頭解析。
  * 要求至少命中 2 個已知列名、且必須包含姓名列——否則可能只是某個員工
  * 恰好叫「說明」「部門」之類的詞，誤判成表頭會直接吞掉一個真人。
+ * 快速匯入的工作表規定第一列就是表頭，只有「姓名」一欄也算（minHits = 1）。
+ *
+ * 「序號」「編號」這類欄位多半只是流水號：同時有「工號」「員工編號」時用後者；
+ * strictId 時完全不把流水號當成工號（多個工作表各自從 1 編號，會被當成工號重複）。
  */
-function detectHeader(fields: readonly string[]): ColumnMap | null {
+export function detectHeader(fields: readonly string[], { minHits = 2, strictId = false } = {}): ColumnMap | null {
   const found: Partial<Record<Column, number>> = {}
-  let hits = 0
+  let ordinal = -1
   for (let i = 0; i < fields.length; i++) {
-    const col = HEADER_ALIASES[normalizeHeader(fields[i] ?? '')]
-    if (!col || found[col] !== undefined) continue
-    found[col] = i
-    hits++
+    const key = normalizeHeader(fields[i] ?? '')
+    if (!Object.hasOwn(HEADER_ALIASES, key)) continue
+    const col = HEADER_ALIASES[key]
+    if (col === 'id' && ORDINAL_HEADERS.has(key)) {
+      if (ordinal < 0) ordinal = i
+    } else if (found[col] === undefined) {
+      found[col] = i
+    }
   }
-  if (hits < 2 || found.name === undefined) return null
+  if (found.id === undefined && ordinal >= 0 && !strictId) found.id = ordinal
+  const hits = Object.keys(found).length
+  if (hits < minHits || found.name === undefined) return null
   return { name: found.name, dept: found.dept ?? -1, id: found.id ?? -1, zone: found.zone ?? -1 }
 }
 
@@ -184,9 +197,25 @@ function splitBySpace(line: string, use: RosterFields, headerWidth: number): str
 
 export type RosterRow = { name: string; dept: string; id: string; zones: string[] }
 
+/** 沒有表頭時的固定順序「姓名,部門,工號」；名單設定沒勾選的欄位從順序裡拿掉 */
+const plainColumns = (use: RosterFields): ColumnMap => ({ name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 })
+
+/** 一列欄位 → 一個人；沒有姓名、或其實是表頭（只有「姓名」一欄時認不出表頭）就略過 */
+function toRosterRow(fields: readonly string[], cols: ColumnMap, use: RosterFields, header: ColumnMap | null): RosterRow | null {
+  const name = (fields[cols.name] ?? '').trim().slice(0, 30)
+  if (!name) return null
+  if (HEADER_ALIASES[normalizeHeader(name)] === 'name') return null
+  return {
+    name,
+    dept: use.dept ? (fields[cols.dept] ?? '').trim().slice(0, 40) : '',
+    id: use.id ? (fields[cols.id] ?? '').trim().slice(0, 60) : '',
+    zones: header && header.zone >= 0 ? parseZones(fields[header.zone] ?? '') : [],
+  }
+}
+
 /** 把名單文字讀成一筆一筆的人，還沒有和現有名單比對。匯入與匯入前的預覽共用，看到的就是會匯入的 */
 export function readRows(raw: string, use: RosterFields = { id: true, dept: true }): { rows: RosterRow[]; hasZone: boolean } {
-  const plain: ColumnMap = { name: 0, dept: use.dept ? 1 : -1, id: use.id ? (use.dept ? 2 : 1) : -1, zone: -1 }
+  const plain = plainColumns(use)
   const rows: RosterRow[] = []
   let header: ColumnMap | null = null
   let headerWidth = 0
@@ -211,16 +240,8 @@ export function readRows(raw: string, use: RosterFields = { id: true, dept: true
     // 有表頭而姓名不在第一欄時，姓名裡的空格無從判斷，照欄位順序放
     const spaced = header && header.name > 0 ? [parseLine(line, isSpace).filter(Boolean)] : splitBySpace(line, use, headerWidth)
     for (const fields of byComma.length > 1 ? [byComma] : spaced) {
-      const name = (fields[cols.name] ?? '').trim().slice(0, 30)
-      if (!name) continue
-      // 單列名單的表頭備援：只有「姓名」一列時上面的規則命中不了
-      if (HEADER_ALIASES[normalizeHeader(name)] === 'name') continue
-      rows.push({
-        name,
-        dept: use.dept ? (fields[cols.dept] ?? '').trim().slice(0, 40) : '',
-        id: use.id ? (fields[cols.id] ?? '').trim().slice(0, 60) : '',
-        zones: header && header.zone >= 0 ? parseZones(fields[header.zone] ?? '') : [],
-      })
+      const row = toRosterRow(fields, cols, use, header)
+      if (row) rows.push(row)
     }
   }
   return { rows, hasZone: Boolean(header && header.zone >= 0) }
@@ -242,6 +263,39 @@ export function readRows(raw: string, use: RosterFields = { id: true, dept: true
  * 同一人出現在多個分區的名單時只保留一筆，分區合併；否則他在「不分區」抽獎時機會會加倍。
  */
 export function parsePeople(raw: string, existing: readonly Person[], options: ImportOptions = {}): ImportResult {
+  const { rows, hasZone } = readRows(raw, options.fields ?? { id: true, dept: true })
+  return mergeRows(rows, hasZone, existing, options)
+}
+
+/**
+ * 同 parsePeople，但內容已經是一列一列的欄位（Excel 工作表），不用再猜分隔符號；整列空白的略過。
+ * 表頭同樣只在第一個非空白列判斷。
+ */
+export function parsePeopleRows(
+  lines: readonly (readonly string[])[],
+  existing: readonly Person[],
+  options: ImportOptions = {},
+): ImportResult {
+  const use = options.fields ?? { id: true, dept: true }
+  const plain = plainColumns(use)
+  const rows: RosterRow[] = []
+  let header: ColumnMap | null = null
+  let headerChecked = false
+  for (const fields of lines) {
+    if (!fields.some((cell) => cell?.trim())) continue
+    if (!headerChecked) {
+      headerChecked = true
+      header = detectHeader(fields)
+      if (header) continue
+    }
+    const row = toRosterRow(fields, header ?? plain, use, header)
+    if (row) rows.push(row)
+  }
+  return mergeRows(rows, Boolean(header && header.zone >= 0), existing, options)
+}
+
+/** 讀好的名單和現有名單比對、合併（規則見 parsePeople 的說明） */
+function mergeRows(rows: readonly RosterRow[], hasZone: boolean, existing: readonly Person[], options: ImportOptions): ImportResult {
   type Entry = { person: Person; zones: Set<string>; isNew: boolean; replaced: boolean }
   const byId = new Map<string, Entry>()
   const byLooseId = new Map<string, Entry>()
@@ -255,7 +309,10 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
     byId.set(id, entry)
     byLooseId.set(looseId(id, name), entry)
     const key = nameDept(name, dept)
-    byName.set(key, [...(byName.get(key) ?? []), entry])
+    const same = byName.get(key)
+    // 直接加進同一個陣列：每加一個人就複製一次的話，幾千個同名的人會慢到卡住
+    if (same) same.push(entry)
+    else byName.set(key, [entry])
   }
   for (const person of existing) register({ person, zones: new Set(zonesOf(person)), isNew: false, replaced: false })
 
@@ -275,7 +332,6 @@ export function parsePeople(raw: string, existing: readonly Person[], options: I
   const created: Entry[] = []
   let merged = 0
 
-  const { rows, hasZone } = readRows(raw, use)
   for (const { name, dept, id, zones: ownZones } of rows) {
     const rowZones = [...new Set(ownZones.map(sameZone))]
     if (targetZone && !rowZones.includes(targetZone)) rowZones.push(targetZone)

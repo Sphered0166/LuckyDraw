@@ -3,9 +3,13 @@ import type { DeptDrawStrategyInfo } from '../lib/draw'
 import { giftLabel, winnerText } from '../lib/gifts'
 import type { CmdKind } from '../store/live'
 import { RelayButton } from '../components/RelayButton'
+import { ShowcasePageControl } from '../components/ShowcasePageControl'
 import { useRelaySession } from '../store/relay'
 import type { DrawItem } from '../hooks/useLottery'
 import type { DrawSettings, FlowStep, Phase, Prize, Winner } from '../store/types'
+
+/** 手機上的得主名單最多列幾個人：一次抽上千位時不把整份塞進手機畫面 */
+const REMOTE_WINNER_CHIPS = 120
 
 export function RemoteLotteryTab({
   items,
@@ -54,6 +58,7 @@ export function RemoteLotteryTab({
 }) {
   const showDept = useStore((s) => s.roster.hasDept)
   const relay = useRelaySession()
+  const listed = phase === 'done' && winners.length > 0 ? winners : prizeWinners
   return (
     <>
       {relay ? (
@@ -118,6 +123,8 @@ export function RemoteLotteryTab({
           </p>
         )}
 
+        <ShowcasePageControl variant="remote" />
+
         {(phase === 'done' && winners.length > 0) || (phase === 'idle' && prizeWinners.length > 0) ? (
           <>
             <div className="remote-now-label">
@@ -126,12 +133,15 @@ export function RemoteLotteryTab({
                 : `本獎項已中獎名單（${prizeWinners.length} 人）`}
             </div>
             <div className="remote-winners">
-              {(phase === 'done' && winners.length > 0 ? winners : prizeWinners).map((w, i) => (
+              {listed.slice(0, REMOTE_WINNER_CHIPS).map((w, i) => (
                 <span className="remote-winner-chip" key={`${w.id}-${i}`}>
                   {winnerText(w, showDept)}
                 </span>
               ))}
             </div>
+            {listed.length > REMOTE_WINNER_CHIPS && (
+              <p className="remote-hint">另外還有 {listed.length - REMOTE_WINNER_CHIPS} 人，完整名單請看大螢幕或「中獎記錄」。</p>
+            )}
           </>
         ) : null}
       </section>

@@ -309,6 +309,12 @@ function resolvePort(req) {
   return Number(process.env.PORT) || 5273
 }
 
+/** 區域網路上其他裝置連到這台電腦要用的位址（http://IP:埠），最適合的排第一個 */
+export function listLanOrigins(req) {
+  const port = resolvePort(req)
+  return listLanAddresses().map((item) => ({ ...item, origin: `http://${item.address}:${port}` }))
+}
+
 export function isLanListening() {
   const h = String(boundHost || '').trim().toLowerCase()
   return h !== '127.0.0.1' && h !== 'localhost' && h !== '::1'
