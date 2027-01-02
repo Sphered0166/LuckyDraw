@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { CLIENT_ID, STORAGE_KEY, useStore } from '../store/useStore'
+import { CLIENT_ID, STORAGE_KEY, drawableCount, useStore } from '../store/useStore'
 import type { LotteryData } from '../store/types'
 import * as api from './api'
 import type { StatePatch } from './api'
@@ -190,6 +190,19 @@ function writeLocal() {
 /* ------------------------------------------------------------------ */
 
 /**
+ * 開啟頁面時檢查存檔的「本輪抽取」。存檔的數字還抽得出來就照用：
+ * 主持人調過的人數、作廢後只重抽幾位，都不能因為別的視窗或手機開了頁面就被改掉。
+ * 存檔沒有這個數字，或已經超過現在抽得出來的人數時，才對齊到目前獎項。
+ * @returns 有沒有改動
+ */
+function repairBatch(saved: unknown): boolean {
+  const s = useStore.getState()
+  const usable = typeof saved === 'number' && saved >= 1 && s.batch <= drawableCount(s, s.selectedPrizeId)
+  if (!usable) s.syncBatchToPrize()
+  return useStore.getState().batch !== s.batch
+}
+
+/**
  * 首頁渲染前呼叫：確定資料來源並把資料裝進 store。
  * 放在 createRoot().render() 之前 await，可以避免先閃一下示範資料再被覆蓋。
  */
@@ -218,13 +231,9 @@ export async function hydrate(): Promise<StorageMode> {
       })
       lastRev = remote.rev ?? 0
       useStorage.getState().patch({ mode: 'json' })
-      // 資料就緒後把「本輪抽取」對齊到目前獎項，並將校正寫回後端。
-      // 否則頁面顯示 30、設定檔案仍是 1，下次記錄同步又會把 1 覆蓋回來。
-      const savedBatch = useStore.getState().batch
-      useStore.getState().syncBatchToPrize()
-      const alignedBatch = useStore.getState().batch
-      if (alignedBatch !== savedBatch) {
-        const saved = await api.patchState({ settings: { batch: alignedBatch } })
+      // 校正過的人數要寫回後端，否則頁面與設定檔案的數字不同，下次記錄同步又會被覆蓋回來。
+      if (repairBatch(remote.settings?.batch)) {
+        const saved = await api.patchState({ settings: { batch: useStore.getState().batch } })
         if (saved) {
           // 版本多跳了，代表期間別台也存了檔：不推進版本，下次輪詢會補拉
           if (saved.rev === lastRev + 1) lastRev = saved.rev
@@ -238,9 +247,7 @@ export async function hydrate(): Promise<StorageMode> {
   const local = readLocal()
   if (local) applyRemote(local)
   useStorage.getState().patch({ mode: 'local' })
-  const savedBatch = useStore.getState().batch
-  useStore.getState().syncBatchToPrize()
-  if (useStore.getState().batch !== savedBatch) {
+  if (repairBatch(local?.batch)) {
     writeLocal()
     refs = snapshotRefs()
   }

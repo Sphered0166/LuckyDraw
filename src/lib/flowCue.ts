@@ -1,6 +1,7 @@
 import { toastError } from '../components/Toast'
 import { useLive } from '../store/live'
 import { relayAllowsDraw, relaySwitch, useRelay } from '../store/relay'
+import type { FlowStep } from '../store/types'
 import { useStore } from '../store/useStore'
 import { controlPresentation, patchState, setDisplayTarget } from './api'
 import { activeFlowStep, nativeDeckOf, nativePageOf, stepOfPrize } from './flow'
@@ -65,6 +66,17 @@ export async function recoverDisplay() {
   if (useStorage.getState().mode === 'json' && (step?.kind === 'slides' || step?.kind === 'interlude')) {
     await setDisplayTarget('slides').catch(() => {})
   }
+}
+
+/**
+ * 清空記錄、匯入備份後流程回到起點：原本在放簡報或過場時，投影要跟著回到抽獎大螢幕。
+ * 其他環節本來就在大螢幕上，不必切換。先存檔再切，伺服器才不會拿到舊的流程位置。
+ * @param before 回到起點之前停在哪一步
+ */
+export async function returnToStage(before: FlowStep | null) {
+  if (useStorage.getState().mode !== 'json' || (before?.kind !== 'slides' && before?.kind !== 'interlude')) return
+  await flushPersistenceNow()
+  await setDisplayTarget('stage').catch(() => toastError('投影畫面沒有切回抽獎大螢幕，請到「流程編排」重新投放'))
 }
 
 let cueing = false

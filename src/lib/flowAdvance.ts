@@ -4,7 +4,7 @@
  * - 接續流程：程式重開（或離開過流程）之後，從抽獎的進度推算該接著哪一步，不是從第一步重來
  */
 
-import type { EventFlow, FlowStep } from '../store/types'
+import type { EventFlow, FlowStep, Phase } from '../store/types'
 import { stepPrizeIds } from './flow.ts'
 
 /** 一個獎項抽了幾份、還剩幾份 */
@@ -53,6 +53,25 @@ export function flowAdvance(flow: Pick<EventFlow, 'steps' | 'activeStepId'>, pro
   const inFlow = flow.steps.some((step) => step.id === flow.activeStepId)
   const target = inFlow ? nextFlowStep(flow) : resumeFlowStep(flow, progressOf)
   return { target, inFlow, resuming: !inFlow && !!target && flow.steps[0]?.id !== target.id }
+}
+
+/**
+ * 大螢幕待機：流程還沒開始，或停在沒有東西可抽的環節。不預告任何獎項，按空格鍵是推進流程，不是抽獎。
+ * 停在簡報、過場等環節時，不論選中的獎項有沒有排進流程都一樣，否則會抽出那個獎項並離開流程。
+ * 不在任何環節時，選中的獎項沒排進流程代表主持人要單獨抽它，不算待機。
+ */
+export function isStandby(phase: Phase, step: FlowStep | null, selectedPlaced: boolean): boolean {
+  if (phase !== 'idle') return false
+  return step ? step.kind !== 'lottery' || isUnassignedDraw(step) : selectedPlaced
+}
+
+/**
+ * 選中的獎項已經抽不了（抽完、沒有人可抽）時，按鈕改成推進流程，不必回管理端切換。
+ * 不在任何環節時也要能走：單獨抽完沒排進流程的獎項、或揭曉時環節被刪掉，都會停在這裡。
+ */
+export function canMoveOn(at: { phase: Phase; canDraw: boolean; step: FlowStep | null; prizeId: string; target: FlowStep | null }): boolean {
+  if (at.phase === 'rolling' || at.canDraw || !at.target) return false
+  return !at.step || (at.step.kind === 'lottery' && at.step.prizeId === at.prizeId)
 }
 
 /**

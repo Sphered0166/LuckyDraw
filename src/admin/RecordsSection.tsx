@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { useStore, roundCount } from '../store/useStore'
 import { useLive } from '../store/live'
 import { recordsToCsv, saveCsv } from '../lib/csv'
+import { activeFlowStep } from '../lib/flow'
+import { returnToStage } from '../lib/flowCue'
 import { cueRedraw } from '../lib/redrawCue'
 import { roundMates } from '../lib/voidPlan'
 import { currentRecords } from '../lib/recordView'
@@ -220,8 +222,10 @@ export function RecordsSection() {
         message={`將刪除全部 ${records.length} 條中獎記錄${voided.length ? `與 ${voided.length} 筆作廢記錄` : ''}，所有已中獎人員會重新回到抽獎池。此操作無法復原，建議先匯出備份。`}
         confirmText="清空記錄"
         onConfirm={() => {
+          const before = activeFlowStep(useStore.getState().flow)
           clearRecords()
           resetLive()
+          void returnToStage(before)
           setAskClear(false)
           toast('中獎記錄已清空')
         }}

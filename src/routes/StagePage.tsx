@@ -8,7 +8,7 @@ import { useAssetUrl } from '../hooks/useAssetUrl'
 import { useBgm } from '../hooks/useBgm'
 import { reloadFromSource, useStorage } from '../lib/persist'
 import { activeFlowStep, advanceLabel, startIndexOf, stepOfPrize, stepTitle } from '../lib/flow'
-import { isUnassignedDraw } from '../lib/flowAdvance'
+import { canMoveOn, isStandby, isUnassignedDraw } from '../lib/flowAdvance'
 import { useFlowAdvance } from '../hooks/useFlowAdvance'
 import { cueFlowStep, prepareDraw } from '../lib/flowCue'
 import { eventsUrl, setDisplayTarget } from '../lib/api'
@@ -103,7 +103,7 @@ export default function StagePage() {
   /** 流程走到抽獎結束頁 */
   const ending = phase === 'idle' && flowStep?.kind === 'ending'
   /** 流程還沒開始，或剛離開某個環節：不預告任何獎項，等主持人推進流程 */
-  const standby = phase === 'idle' && (unassigned || (flowStep?.kind !== 'lottery' && !!stepOfPrize(flow, selectedPrizeId)))
+  const standby = isStandby(phase, flowStep, !!stepOfPrize(flow, selectedPrizeId))
 
   useEffect(() => init('stage'), [init])
   useRelaySync()
@@ -273,8 +273,11 @@ export default function StagePage() {
    * inFlow：目前環節是不是流程裡的一步（直接播放素材庫的 PPT 時不是）；resuming：從中途接續，不是從第一步開始
    */
   const { target: flowTarget, inFlow, resuming } = useFlowAdvance()
-  /** 這個抽獎環節已經抽不了（抽完、沒有人可抽）：按鈕改成前往下一環節，不必回管理端切換 */
-  const moveOn = phase !== 'rolling' && !canDraw && flowStep?.kind === 'lottery' && flowStep.prizeId === prize.id && !!flowTarget
+  /** 這個獎項已經抽不了（抽完、沒有人可抽）：按鈕改成推進流程 */
+  const moveOn = canMoveOn({ phase, canDraw, step: flowStep, prizeId: prize.id, target: flowTarget })
+  const outsideFlow = !inFlow && !flowStep
+  const moveOnHint = `按空格鍵或點選，${!outsideFlow ? '進入下一環節' : resuming ? '接續流程' : '開始流程'}`
+  const flowLabel = !outsideFlow || flowTarget?.kind === 'ending' ? advanceLabel(flowTarget) : resuming ? '接續流程 →' : '開始流程 →'
 
   const preparingDraw = useRef(false)
   const handleDraw = useCallback(async () => {
@@ -489,9 +492,9 @@ export default function StagePage() {
           ? '按空格鍵或點選停止，揭曉幸運名單'
           : '幸運正在匯聚，請稍候…'}`
       : reviewingWinners
-        ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · ${moveOn ? '按空格鍵或點選，進入下一環節' : '可切換其他獎項繼續抽獎'}`
+        ? `已揭曉全部 ${prizeWinners.length} 位幸運得主 · ${moveOn ? moveOnHint : '可切換其他獎項繼續抽獎'}`
         : moveOn
-          ? `${trimmedNote || blockReason} · 按空格鍵或點選，進入下一環節`
+          ? `${trimmedNote || blockReason} · ${moveOnHint}`
           : !canDraw
             ? `${blockReason} · 可在管理端調大名額或切換獎項`
             : unassigned
@@ -1064,11 +1067,11 @@ export default function StagePage() {
                     : '停止 · 揭曉幸運'
                   : '幸運匯聚中…'
                 : moveOn
-                  ? advanceLabel(flowTarget)
+                  ? flowLabel
                 : !canDraw
                   ? blockReason
                   : standby
-                    ? !flowTarget ? '流程已結束' : inFlow || flowStep || flowTarget.kind === 'ending' ? advanceLabel(flowTarget) : resuming ? '接續流程 →' : '開始流程 →'
+                    ? flowTarget ? flowLabel : '流程已結束'
                   : phase === 'done'
                     ? '✦ 繼續抽獎'
                     : '✦ 開始抽獎'}

@@ -10,7 +10,10 @@ import { BinaryFileError, readTextFile } from '../lib/encoding'
 import { missingAssetFiles } from '../lib/api'
 import { backupAssetIds, checkBackup, type BackupCheck } from '../lib/backup'
 import { reloadFromSource, useStorage } from '../lib/persist'
+import { activeFlowStep } from '../lib/flow'
+import { returnToStage } from '../lib/flowCue'
 import { giftLabel } from '../lib/gifts'
+import type { FlowStep } from '../store/types'
 import { isSamplePerson } from '../lib/sampleRoster'
 import { Section } from './ui'
 import { UpdateCard } from './UpdateCard'
@@ -225,10 +228,12 @@ function SystemCard() {
   const applyBackup = async ({ data }: Extract<BackupCheck, { ok: true }>) => {
     setPending(null)
     setMissingFiles(0)
+    let before: FlowStep | null
     try {
       // 先對齊資料檔再匯入：這個視窗的中獎記錄如果比資料檔少（別台剛抽出、還沒同步過來），
       // 存檔時會被當成「新增記錄」而和那幾筆合併，不是整份取代
       if (mode === 'json') await reloadFromSource()
+      before = activeFlowStep(useStore.getState().flow)
       importBackup(data)
     } catch (error) {
       toastError(`備份匯入失敗：${error instanceof Error ? error.message : '內容無法套用'}`)
@@ -242,6 +247,7 @@ function SystemCard() {
       toastError(`備份已套用到這個視窗，但還沒寫入資料檔：${reason}。程式會繼續重試，成功前請不要關閉視窗；接力抽獎的進度還沒清除`)
       return
     }
+    await returnToStage(before)
     // 備份檔不含上傳的檔案：換了電腦時要讓使用者知道缺了哪些，不要等到現場才發現背景或影片是空的
     const missing = mode === 'json' ? await missingAssetFiles(backupAssetIds(data)) : []
     setMissingFiles(missing === null ? 'unknown' : missing.length)

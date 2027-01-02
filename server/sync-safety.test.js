@@ -839,6 +839,30 @@ test('作廢並重抽：大螢幕切到該獎項，本輪人數等於作廢的�
   assert.equal(readFile('voided').length, 2)
 })
 
+test('作廢並重抽 1 位後另外開了視窗或手機：本輪人數仍是 1；存檔的人數超過剩餘名額時才校正', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const admin = await device('admin')
+  await drawOnce(stage)
+  await until(() => admin.data.records.length === 5, '第一輪同步到管理端')
+  const res = await admin.app.requestVoid([admin.data.records[0].id], { redraw: true })
+  assert.equal(res.ok, true)
+  await admin.app.cueRedraw(res.done)
+  await until(() => readFile('settings').batch === 1 && stage.data.batch === 1, '重抽人數存檔並同步')
+
+  const phone = await device('remote', '192.168.1.60')
+  const second = await device('stage')
+  assert.deepEqual([phone.data.batch, second.data.batch], [1, 1], '新開的頁面')
+  await wait(300)
+  assert.deepEqual([readFile('settings').batch, stage.data.batch], [1, 1], '存檔與原本的大螢幕')
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '只重抽 1 位')
+
+  await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [{ ...prizes[0], total: 8, maxDraw: 8 }], settings: { batch: 5 } }) })
+  const late = await device('admin')
+  assert.equal(late.data.batch, 3, '只剩 3 個名額')
+  assert.equal(readFile('settings').batch, 3, '校正後寫回存檔')
+})
+
 test('只作廢目前獎項的記錄：本輪人數跟著退回的名額變，並同步到大螢幕', { timeout: 20000 }, async () => {
   await fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify({ prizes: [{ id: 'q', name: '加碼獎', gift: '禮券', total: 2, maxDraw: 2 }, ...prizes], settings: { selectedPrizeId: 'q', batch: 2 } }) })
   const stage = await device('stage')

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { flowAdvance, flowStart, isUnassignedDraw, nextFlowStep, resumeFlowStep } from '../src/lib/flowAdvance.ts'
+import { canMoveOn, flowAdvance, flowStart, isStandby, isUnassignedDraw, nextFlowStep, resumeFlowStep } from '../src/lib/flowAdvance.ts'
 
 const base = { title: '', slideAssetIds: [], sourcePages: [], pptxAssetId: null, nativePlayback: false, prizeId: null }
 const slides = (id) => ({ ...base, id, kind: 'slides', title: id })
@@ -97,4 +97,27 @@ test('管理端與手機的開始按鈕：有進度就接續，沒有就從第�
   const short = [slides('open'), lottery('L-a', 'a')]
   assert.deepEqual(start({ a: 1 }, short), ['open', '從頭開始 →'], '全部抽完、後面沒有環節：流程已經走完')
   assert.deepEqual(start({}, []), [null, '開始流程 →'])
+})
+
+test('選中的獎項沒排進流程：停在過場時是推進流程，不會抽它；單獨抽完後接得回流程，不會卡住', () => {
+  const interlude = steps[2]
+  assert.equal(isStandby('idle', interlude, false), true, '停在過場，選中的獎項沒排進流程')
+  assert.equal(isStandby('idle', interlude, true), true)
+  assert.equal(isStandby('idle', null, true), true, '流程還沒開始')
+  assert.equal(isStandby('idle', null, false), false, '主持人選了沒排進流程的獎項：可以單獨抽')
+  assert.equal(isStandby('idle', lottery('blank', null), false), true, '環節還沒選獎項')
+  assert.equal(isStandby('idle', steps[1], true), false)
+  assert.equal(isStandby('done', interlude, true), false)
+
+  // 三等獎抽完後，主持人另外抽完了沒排進流程的加碼獎（或揭曉時環節被刪掉）：接著三等獎的下一步
+  const { target } = advance({ c: 30 })
+  const at = { phase: 'done', canDraw: false, step: null, prizeId: 'extra', target }
+  assert.equal(target.id, 'show')
+  assert.equal(canMoveOn(at), true, '揭曉畫面')
+  assert.equal(canMoveOn({ ...at, phase: 'idle' }), true, '待機畫面')
+  assert.equal(canMoveOn({ ...at, canDraw: true }), false, '還有名額：繼續抽')
+  assert.equal(canMoveOn({ ...at, phase: 'rolling' }), false)
+  assert.equal(canMoveOn({ ...at, target: null }), false, '流程已經走完')
+  assert.equal(canMoveOn({ ...at, step: steps[1], prizeId: 'c' }), true, '在自己的環節抽完')
+  assert.equal(canMoveOn({ ...at, step: steps[1] }), false, '環節的獎項不是選中的獎項')
 })

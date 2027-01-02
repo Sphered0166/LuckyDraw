@@ -44,7 +44,9 @@ export const DEFAULT_PRIZES: Prize[] = [
   { id: 'p4', name: '三等獎', gift: '新年心意禮盒', total: 30, maxDraw: 30 },
 ]
 
-const DEFAULT_FLOW: EventFlow = { steps: [], activeStepId: null, slideIndex: 0 }
+/** 流程還沒開始的位置 */
+const FLOW_NOT_STARTED = { activeStepId: null, slideIndex: 0 }
+const DEFAULT_FLOW: EventFlow = { steps: [], ...FLOW_NOT_STARTED }
 
 const DEFAULT_AUDIO: AudioSettings = {
   bgmEnabled: false,
@@ -694,11 +696,15 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   clearRecords: () => set((s) => {
     const records: WinRecord[] = []
     const voided: VoidedRecord[] = []
+    // 整場重來：流程也回到還沒開始，否則會停在結束頁動不了，或從中間的環節接下去而跳過它。
+    // 本來就不在流程中時不動它，免得多存一次流程
+    const flow = s.flow.activeStepId ? { ...s.flow, ...FLOW_NOT_STARTED } : s.flow
     return {
       records,
       voided,
+      flow,
       // 清空中獎歷史後，目前獎項重新擁有完整名額；本輪人數同步回該獎項的可抽人數。
-      batch: autoBatchFor({ ...s, records }, s.selectedPrizeId),
+      batch: autoBatchFor({ ...s, records, flow }, s.selectedPrizeId),
     }
   }),
 
@@ -810,7 +816,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     const roster = !people ? s.roster : plan.roster ? mergeRoster(s.roster, plan.roster) : adoptZones(s.roster, people)
     const drawSteps = prizes ? importedDrawSteps(prizes, plan.draws) : []
     const flow = prizes
-      ? normalizeFlow({ ...s.flow, activeStepId: null, slideIndex: 0, steps: [...s.flow.steps.filter((step) => !isDrawStep(step)), ...drawSteps] }, prizes)
+      ? normalizeFlow({ ...s.flow, ...FLOW_NOT_STARTED, steps: [...s.flow.steps.filter((step) => !isDrawStep(step)), ...drawSteps] }, prizes)
       : s.flow
     const draw = importedDraw(s.draw, plan)
     const next = { prizes: prizes ?? s.prizes, people: people ?? s.people, flow, draw }
@@ -826,9 +832,10 @@ export const useStore = create<LotteryStore>()((set, get) => ({
     const backup: Partial<LotteryData> = data && typeof data === 'object' ? data : {}
     // 備份裡沒有的中獎記錄、作廢清單都當成空的：匯入是整份取代，不能留著目前活動的
     // 沒有流程的舊備份：照備份裡的獎項重新排，不沿用目前活動的流程
+    // 備份當時停在哪一步不沿用：接力場次與投影畫面都不在備份裡，接著那一步會卡住或跳過它；改由抽獎進度接續
     get().applyRemote({
       ...backup,
-      flow: backup.flow ?? { ...DEFAULT_FLOW },
+      flow: { ...(backup.flow ?? DEFAULT_FLOW), ...FLOW_NOT_STARTED },
       roster: backup.roster ?? { ...DEFAULT_ROSTER },
       records: Array.isArray(backup.records) ? backup.records : [],
       voided: Array.isArray(backup.voided) ? backup.voided : [],

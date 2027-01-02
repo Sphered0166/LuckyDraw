@@ -125,7 +125,7 @@ test('每輪人數：改了流程設定，選中獎項的本輪人數立刻跟�
   assert.equal(s().batch, 3, '改的是別的獎項：保留手動調過的人數')
 })
 
-test('每輪人數：存檔裡的本輪人數和流程設定不一致（舊版留下的資料）時，啟動對齊後兩邊不同，才會寫回存檔', () => {
+test('每輪人數：存檔裡的本輪人數和流程設定不一致時，同步照存檔的數字，要求對齊才改成流程設定', () => {
   const flow = withBatch(JSON.parse(JSON.stringify(s().flow)), 'c', 5)
   load(flow, { selectedPrizeId: 'c', batch: 30 })
   load(flow, { selectedPrizeId: 'c', batch: 30 })
@@ -202,6 +202,25 @@ test('調整獎項順序：流程還照預設順序時跟著變；自己排過�
   load({ steps: [c, b, a], prizesLoaded: true, activeStepId: c.id, slideIndex: 0 })
   s().movePrize('c', -1)
   assert.deepEqual(ids(), ['c', 'b', 'a'], '已經輪到')
+})
+
+test('清空記錄、匯入備份後流程回到還沒開始：不停在結束頁，也不從中間的環節接下去', () => {
+  const at = () => [s().flow.activeStepId, s().flow.slideIndex]
+  load({ ...s().flow, steps: [slides, ...s().flow.steps] })
+  const order = ids()
+  const ending = s().flow.steps.at(-1)
+  assert.equal(ending.kind, 'ending')
+  s().activateFlowStep(ending.id)
+  s().clearRecords()
+  assert.deepEqual(at(), [null, 0], '停在結束頁時清空')
+  assert.deepEqual(ids(), order, '流程的內容不變')
+
+  s().activateFlowStep('deck', 2)
+  const backup = JSON.parse(JSON.stringify(s().exportData()))
+  assert.equal(backup.flow.activeStepId, 'deck')
+  s().importBackup(backup)
+  assert.deepEqual(at(), [null, 0], '備份當時停在簡報')
+  assert.deepEqual(ids(), order)
 })
 
 test('匯入沒有流程的舊備份：照備份裡的獎項重新排，不留目前活動的環節', () => {
