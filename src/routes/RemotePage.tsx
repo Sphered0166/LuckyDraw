@@ -5,7 +5,8 @@ import { useRelaySession, useRelaySync } from '../store/relay'
 import { flushPersistenceNow, hydrate, reloadFromSource, useStorage } from '../lib/persist'
 import { authenticateRemote, extractUrlToken, fetchHealth, setDisplayTarget, setStoredRemoteToken } from '../lib/api'
 import { prepareDraw } from '../lib/flowCue'
-import { useCurrentPrize, useDrawItems, useEffectiveBatch, usePool, useUsedCounts } from '../hooks/useLottery'
+import { useCurrentPrize, useCurrentRecords, useDrawItems, useEffectiveBatch, usePool, useRoundWinners, useUsedCounts } from '../hooks/useLottery'
+import { useOffDraw } from '../hooks/useFlowAdvance'
 import { useFlowController } from '../hooks/useFlowController'
 import { eligiblePeople } from '../lib/zones'
 import { winnerOf } from '../lib/gifts'
@@ -161,10 +162,12 @@ function RemoteController({ deviceId }: { deviceId: string }) {
   )
 
   const phase = useLive((s) => s.snapshot.phase)
-  const winners = useLive((s) => s.snapshot.winners)
+  const winners = useRoundWinners()
+  const namedRecords = useCurrentRecords()
+  const offDraw = useOffDraw()
   const prizeWinners = useMemo(
-    () => records.filter((r) => r.prizeId === prize.id).map(winnerOf),
-    [records, prize.id],
+    () => namedRecords.filter((r) => r.prizeId === prize.id).map(winnerOf),
+    [namedRecords, prize.id],
   )
   const peers = useLive((s) => s.peers)
   const startDraw = useLive((s) => s.startDraw)
@@ -266,7 +269,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
           <span className="remote-brand-icon" aria-hidden="true">✦</span>
           <div>
             <strong>手機遙控器{deviceId && <span className="remote-device-id"> · {deviceId}</span>}</strong>
-            <small>可抽 {pool.length} 人 · {prize.name}</small>
+            <small>{offDraw ? offDraw.title : `可抽 ${pool.length} 人 · ${prize.name}`}</small>
           </div>
         </div>
         <div className="remote-status-row">
@@ -355,6 +358,7 @@ function RemoteController({ deviceId }: { deviceId: string }) {
           <RemoteLotteryTab
             items={items}
             prize={prize}
+            offDraw={offDraw}
             remaining={remaining}
             poolCount={pool.length}
             batch={batch}

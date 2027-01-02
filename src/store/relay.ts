@@ -176,10 +176,13 @@ export async function resetRelaySessions(): Promise<{ saved: boolean; reason?: s
   return { saved: true }
 }
 
+/** 場次結束時的說明：還有人也還有獎品，代表是提早結束的 */
+export const relayEndText = (s: RelayOutline) => (canContinueRelay(s) ? '本場已結束' : '本場已抽完')
+
 /** 流程與場次清單上的狀態文字 */
 export function relayStatus(s: RelayOutline | undefined, active: boolean): string {
   if (!s) return '尚未開始'
-  if (!isOpenRelay(s)) return `已完成 · ${s.done} 人`
+  if (!isOpenRelay(s)) return `${canContinueRelay(s) ? '已結束' : '已完成'} · ${s.done} 人`
   return `${active ? '進行中' : '未完成'} · 已抽 ${s.done} 人`
 }
 

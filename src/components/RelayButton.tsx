@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useRelay, type RelaySession } from '../store/relay'
+import { relayEndText, useRelay, type RelaySession } from '../store/relay'
 import { unlockAudio } from '../lib/audio'
 
 /** 按鈕上的字：告訴現場「按下去會發生什麼」 */
@@ -15,7 +15,7 @@ function labelOf(s: RelaySession): string {
       if (!s.peopleLeft || !s.giftsLeft) return '完成'
       return s.order === 'relay' ? '✦ 抽出下一位' : `下一位：${s.upcoming[0]?.name ?? ''}`
     case 'finished':
-      return '本場已抽完'
+      return relayEndText(s)
     default:
       return '停止 · 揭曉'
   }

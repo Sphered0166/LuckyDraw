@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentRecords } from '../src/lib/recordView.ts'
+import { currentRecords, currentWinners } from '../src/lib/recordView.ts'
 import { recordsToCsv } from '../src/lib/csv.ts'
 
 const people = [{ id: '001', name: '王曉明', dept: '設計部' }, { id: '002', name: '李小華', dept: '市場部' }]
@@ -37,4 +37,11 @@ test('內容沒有變的記錄沿用原物件；匯出的名單用的是現在�
   assert.equal(out[0], same)
   const csv = recordsToCsv(out, { hasId: true, hasDept: true })
   assert.ok(csv.includes('王曉明') && csv.includes('設計部') && !csv.includes('王小明') && !csv.includes('頭獎'))
+})
+
+test('揭曉畫面的得主：更正姓名後顯示現在的，抽到的獎品不變；沒有變時沿用原陣列', () => {
+  const winners = [{ ...old, gift: '電視' }, { id: '999', name: '已移除', dept: '部' }]
+  assert.deepEqual(currentWinners(winners, people), [{ id: '001', name: '王曉明', dept: '設計部', gift: '電視' }, winners[1]])
+  const same = [people[1]]
+  assert.equal(currentWinners(same, people), same)
 })

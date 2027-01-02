@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useRelay, type RelaySession } from '../store/relay'
+import { relayEndText, useRelay, type RelaySession } from '../store/relay'
 import { RelayButton } from '../components/RelayButton'
 
 const HANDOVER_KEY = 'lucky-night:relay-handover'
@@ -17,7 +17,7 @@ function statusOf(s: RelaySession): { title: string; sub: string } {
     case 'result':
       return { title: last?.gift ?? '', sub: `恭喜 ${last?.person.name ?? ''}` }
     case 'finished':
-      return { title: '本場已抽完', sub: `共 ${s.done} 位得主` }
+      return { title: relayEndText(s), sub: `共 ${s.done} 位得主` }
     case 'order':
       return { title: '出場順序已排好', sub: `共 ${s.peopleLeft} 人` }
     default:

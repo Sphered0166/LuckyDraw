@@ -662,6 +662,34 @@ test('設定了自動停止：手機按開始後時間到，由電腦抽出', { 
   }
 })
 
+test('自動停止：從控制台開始後把控制台關掉，時間到由大螢幕揭曉；兩個視窗都開著時只開一輪', { timeout: 20000 }, async () => {
+  const setAutoStop = (autoStopSeconds) => fetch(`${base}/api/state`, {
+    method: 'PATCH', body: JSON.stringify({ settings: { draw: { ...readFile('settings').draw, autoStopSeconds } } }),
+  })
+  await setAutoStop(1)
+  try {
+    const stage = await device('stage')
+    const admin = await device('admin')
+    await knowsStage(admin)
+    admin.live.startDraw()
+    await until(() => readFile('records').length === 5, '兩個視窗都開著', 5000)
+    assert.equal(stage.live.snapshot.ownerId, admin.app.CLIENT_ID, '由發起的控制台開出')
+    await wait(2000) // 大螢幕自己的計時與接手的等待都過了
+    assert.equal(rounds(), 1)
+
+    await until(() => admin.data.records.length === 5 && stage.data.records.length === 5, '同步')
+    admin.live.startDraw()
+    await until(() => stage.live.snapshot.phase === 'rolling', '大螢幕跟著滾動')
+    admin.close()
+    await until(() => readFile('records').length === 10, '控制台關掉後', 5000)
+    assert.equal(stage.live.snapshot.phase, 'done')
+    assert.equal(rounds(), 2)
+    assert.ok(winnersUnique())
+  } finally {
+    await setAutoStop(0)
+  }
+})
+
 test('手機漏接「回到待機」後帶著上一輪的畫面回來，不會把大螢幕拉回去', { timeout: 20000 }, async () => {
   const stage = await device('stage')
   const phone = await device('remote')

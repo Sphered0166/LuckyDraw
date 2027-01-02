@@ -531,7 +531,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       return zones.length ? { ...rest, zones } : rest
     })
     const roster = { ...s.roster, zones: s.roster.zones.filter((z) => z !== zone) }
-    set({ people, roster, batch: autoBatchFor({ ...s, people }, s.selectedPrizeId) })
+    set({ people, roster, batch: followBatch(s, { ...s, people }) })
     return { ok: true, people: usage.people }
   },
 
@@ -552,7 +552,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
       set((s) => ({
         people,
         roster: adoptZones(adoptZones(s.roster, s.people), people),
-        batch: autoBatchFor({ ...s, people }, s.selectedPrizeId),
+        batch: followBatch(s, { ...s, people }),
       }))
     }
     return changed
@@ -561,7 +561,7 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   setPrizeZones: (id, zones) =>
     set((s) => {
       const prizes = normalizePrizes(s.prizes.map((p) => (p.id === id ? { ...p, zones } : p)))
-      return { prizes, ...(id === s.selectedPrizeId ? { batch: autoBatchFor({ ...s, prizes }, id) } : {}) }
+      return { prizes, ...(id === s.selectedPrizeId ? { batch: followBatch(s, { ...s, prizes }) } : {}) }
     }),
 
   removePerson: (id) => {
@@ -713,7 +713,9 @@ export const useStore = create<LotteryStore>()((set, get) => ({
   updateDraw: (patch) =>
     set((s) => {
       const draw = { ...s.draw, ...patch }
-      return { draw, batch: clampBatch(s.batch, draw) }
+      // 每輪上限與中獎次數會改變抽得出幾位：沒手動調過的人數跟著變，調高上限或放寬次數時也要變回來
+      if ('batchMax' in patch || 'maxWinsPerPerson' in patch) return { draw, batch: followBatch(s, { ...s, draw }) }
+      return { draw }
     }),
 
   // 換獎項時「本輪抽取」跟著走：切到三等獎就是 30、切到特等獎就是 1。

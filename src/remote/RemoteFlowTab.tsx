@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { advanceLabel, nativePageOf, startIndexOf, stepTitle } from '../lib/flow'
+import { isUnassignedDraw, nothingToDraw } from '../lib/flowAdvance'
 import { giftLabel, winnerText } from '../lib/gifts'
 import { useStore } from '../store/useStore'
 import { relayStatus, relaySummary, useRelay } from '../store/relay'
@@ -81,6 +82,8 @@ export function RemoteFlowTab({
         <div className="remote-now-sub">
           {active?.kind === 'slides'
             ? `${active.nativePlayback ? `原 PPT 第 ${nativePageOf(active, flow.slideIndex)} 頁` : ''}${active.slideAssetIds.length > 1 ? `${active.nativePlayback ? ' · ' : ''}${activeIndex < 0 ? '整份 PPT' : '本環節'} ${flow.slideIndex + 1} / ${active.slideAssetIds.length} 頁` : (active.nativePlayback ? '' : '單頁圖片')}${nativeRunning && nativeClick?.count ? ` · 動畫 ${nativeClick.index}/${nativeClick.count}` : ''}`
+            : isUnassignedDraw(active)
+              ? '抽獎環節 · 還沒選擇獎項，請到電腦的「流程編排」設定'
             : active?.kind === 'lottery'
               ? `抽獎環節 · ${prizes.find((p) => p.id === active.prizeId)?.name ?? prize.name}（剩餘 ${remaining} 名）`
               : active?.kind === 'relay' || relay
@@ -140,7 +143,7 @@ export function RemoteFlowTab({
 
         {relay ? (
           relay.step !== 'finished' && <RelayButton className="remote-cta remote-cta-start" rollingClass="remote-cta-stop" />
-        ) : (active?.kind === 'lottery' || active?.kind === 'relay' || !active) && (
+        ) : (!active || !nothingToDraw(active)) && (
           <button
             type="button"
             className={`remote-cta ${rolling ? 'remote-cta-stop' : 'remote-cta-start'}`}

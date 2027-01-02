@@ -5,7 +5,9 @@ import { giftLabel, type GiftProgress } from '../lib/gifts'
 import { cueFlowStep, selectPrize } from '../lib/flowCue'
 import { isOpenRelay, ORDER_LABELS, useRelay } from '../store/relay'
 import { drawableCount, giftOnTurn, useStore, usedCount, prizeLimit, type BatchScope } from '../store/useStore'
-import type { FlowStep, Person, Prize } from '../store/types'
+import { currentRecords, currentWinners } from '../lib/recordView'
+import { useLive } from '../store/live'
+import type { FlowStep, Person, Prize, WinRecord, Winner } from '../store/types'
 
 /**
  * 抽獎池（規則見 lib/prizePool）；傳 null 代表不限獎項（整場統計用）。
@@ -22,6 +24,21 @@ export function useCurrentPrize(): Prize {
   const prizes = useStore((s) => s.prizes)
   const selected = useStore((s) => s.selectedPrizeId)
   return useMemo(() => prizes.find((p) => p.id === selected) ?? prizes[0], [prizes, selected])
+}
+
+/** 中獎記錄，姓名、部門與獎項名稱是現在的（記錄存的是抽出當下的，見 lib/recordView） */
+export function useCurrentRecords(): WinRecord[] {
+  const records = useStore((s) => s.records)
+  const people = useStore((s) => s.people)
+  const prizes = useStore((s) => s.prizes)
+  return useMemo(() => currentRecords(records, { people, prizes }), [records, people, prizes])
+}
+
+/** 這一輪揭曉的得主，姓名與部門是現在的 */
+export function useRoundWinners(): Winner[] {
+  const winners = useLive((s) => s.snapshot.winners)
+  const people = useStore((s) => s.people)
+  return useMemo(() => currentWinners(winners, people), [winners, people])
 }
 
 /** 每個獎項已用掉的名額 */

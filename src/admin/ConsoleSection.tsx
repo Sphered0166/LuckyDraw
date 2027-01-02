@@ -7,7 +7,8 @@ import { useRelaySession } from '../store/relay'
 import { prepareDraw } from '../lib/flowCue'
 import { reloadFromSource, useStorage } from '../lib/persist'
 import { setDisplayTarget } from '../lib/api'
-import { useDrawItems, usePool, useEffectiveBatch, useUsedCounts, useCurrentPrize } from '../hooks/useLottery'
+import { useDrawItems, usePool, useEffectiveBatch, useUsedCounts, useCurrentPrize, useCurrentRecords, useRoundWinners } from '../hooks/useLottery'
+import { useOffDraw } from '../hooks/useFlowAdvance'
 import { analyzeDeptDrawStrategy, isBoostEligiblePrize, isUniqueDeptPrize } from '../lib/draw'
 import { eligiblePeople, zoneLabel } from '../lib/zones'
 import { giftLabel, winnerOf, winnerText } from '../lib/gifts'
@@ -56,11 +57,14 @@ export function ConsoleSection() {
   )
 
   const phase = useLive((s) => s.snapshot.phase)
-  const winners = useLive((s) => s.snapshot.winners)
+  const winners = useRoundWinners()
+  const namedRecords = useCurrentRecords()
+  /** 停在簡報、過場等沒有東西可抽的環節 */
+  const offDraw = useOffDraw()
   /** 目前選中獎項的歷史已中獎人員（切回已抽過的獎項時可直接檢視） */
   const prizeWinners = useMemo(
-    () => records.filter((r) => r.prizeId === prize.id).map(winnerOf),
-    [records, prize.id],
+    () => namedRecords.filter((r) => r.prizeId === prize.id).map(winnerOf),
+    [namedRecords, prize.id],
   )
   const previewWinners = phase === 'done' && winners.length > 0 ? winners : phase === 'idle' ? prizeWinners : []
   const previewLabel = phase === 'done' && winners.length > 0 ? '本輪中獎名單' : '本獎項已中獎名單'
@@ -134,6 +138,18 @@ export function ConsoleSection() {
           <span style={{ fontSize: 13, color: 'var(--muted)' }}>已抽 {relay.done} 人 · 剩 {relay.giftsLeft} 份獎品</span>
           <Link className="btn btn-ghost btn-sm" to="/admin/relay" style={{ marginLeft: 'auto' }}>跳過 / 放回</Link>
           {relay.step !== 'finished' && <RelayButton className="btn btn-primary" rollingClass="btn-danger" />}
+        </div>
+      </div>
+      ) : offDraw ? (
+      <div className="console-stage">
+        <div className="live-badge">
+          <i className="pulse" />待機中
+          <span style={{ color: 'var(--muted-dim)', letterSpacing: 0 }}>· 大螢幕{stageOnline ? '已連線' : '未連線'}</span>
+        </div>
+        <h2 style={{ fontSize: 22, marginBottom: 6 }}>{offDraw.title}</h2>
+        <div className="console-actions">
+          <span style={{ fontSize: 13, color: 'var(--muted)' }}>{offDraw.hint}</span>
+          <button type="button" className="btn btn-primary" style={{ marginLeft: 'auto' }} disabled={!offDraw.next} onClick={() => offDraw.next?.()}>{offDraw.label}</button>
         </div>
       </div>
       ) : (
@@ -251,7 +267,7 @@ export function ConsoleSection() {
             </button>
           ))}
         </div>
-        {!relay && <p className="hint" style={{ fontSize: 12, color: 'var(--muted-dim)', marginTop: 12 }}>
+        {!relay && !offDraw && <p className="hint" style={{ fontSize: 12, color: 'var(--muted-dim)', marginTop: 12 }}>
           「{prize.name}」目前有 <b style={{ color: 'var(--gold)' }}>{pool.length}</b> 人可參與；已產生{' '}
           {records.length} 條中獎記錄。
         </p>}

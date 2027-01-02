@@ -88,6 +88,8 @@ const PEER_TTL = 9000
 const TAKEOVER_WAIT = 1200
 /** 有好幾個視窗可以接手時，順位每往後一位多等這麼久，免得同時開出好幾組 */
 const TAKEOVER_STEP = 600
+/** 自動停止：不負責開獎的視窗多等這麼久，平常都由負責的那台先停 */
+const AUTO_STOP_GRACE = 500
 /** 遙控裝置自己不能開獎：等這麼久電腦都沒有回應，就再問一次並提醒操作的人 */
 const HOST_WAIT = 4000
 const MAX_ID_LENGTH = 100
@@ -304,7 +306,10 @@ export const useLive = create<LiveStore>((set, get) => {
     }, wait)
   }
 
-  /** 設定了「自動停止」時開始計時；時間到由負責的視窗開獎 */
+  /**
+   * 設定了「自動停止」時開始計時；時間到由負責的視窗開獎。
+   * 電腦上的每個視窗都計時：發起的視窗可能在滾動中被關掉，只靠它計時就永遠不會停。
+   */
   const armAutoStop = (drawId: string | undefined) => {
     clearAutoStop()
     const seconds = useStore.getState().draw.autoStopSeconds
@@ -313,7 +318,7 @@ export const useLive = create<LiveStore>((set, get) => {
       autoStopTimer = null
       const snap = get().snapshot
       if (snap.phase === 'rolling' && snap.drawId === drawId) get().stopDraw()
-    }, Math.max(1, seconds) * 1000)
+    }, Math.max(1, seconds) * 1000 + (shouldFinish(get().snapshot) ? 0 : AUTO_STOP_GRACE))
   }
 
   /**
@@ -520,8 +525,8 @@ export const useLive = create<LiveStore>((set, get) => {
         if (incoming.phase !== 'rolling') {
           clearFallback()
           clearAutoStop()
-        } else if (incoming.drawId !== prev.drawId && shouldFinish(incoming)) {
-          // 遙控裝置發起的一輪：它可能鎖屏或斷線，自動停止由負責開獎的這台計時
+        } else if (isHostClient() && (prev.phase !== 'rolling' || incoming.drawId !== prev.drawId)) {
+          // 發起的遙控裝置可能鎖屏或斷線，發起的視窗可能被關掉：這台也要計時
           armAutoStop(incoming.drawId)
         }
         break

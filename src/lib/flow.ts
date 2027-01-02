@@ -47,6 +47,10 @@ export function stepPrizeIds(step: FlowStep): string[] {
   return step.kind === 'lottery' && step.prizeId ? [step.prizeId] : []
 }
 
+/** 獎項切換按鈕上的進度。接力可以沒抽完就結束，這時不能寫成已抽完 */
+export const drawItemStatus = ({ used, limit, done }: { used: number; limit: number; done: boolean }): string =>
+  used >= limit ? '已抽完' : done ? `已結束 ${used}/${limit}` : `已抽 ${used}/${limit}`
+
 /** 環節名稱：沒有另外取名時直接用獎項名稱，獎項改名會跟著變 */
 export function stepTitle(step: FlowStep, prizes: readonly Prize[]): string {
   if (step.kind === 'ending') return step.title.trim() || DEFAULT_ENDING_TITLE

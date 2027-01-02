@@ -4,8 +4,10 @@ import { giftLabel, winnerText } from '../lib/gifts'
 import type { CmdKind } from '../store/live'
 import { RelayButton } from '../components/RelayButton'
 import { ShowcasePageControl } from '../components/ShowcasePageControl'
-import { useRelaySession } from '../store/relay'
+import { relayEndText, useRelaySession } from '../store/relay'
+import type { OffDraw } from '../hooks/useFlowAdvance'
 import type { DrawItem } from '../hooks/useLottery'
+import { drawItemStatus } from '../lib/flow'
 import type { DrawSettings, FlowStep, Phase, Prize, Winner } from '../store/types'
 
 /** 手機上的得主名單最多列幾個人：一次抽上千位時不把整份塞進手機畫面 */
@@ -14,6 +16,7 @@ const REMOTE_WINNER_CHIPS = 120
 export function RemoteLotteryTab({
   items,
   prize,
+  offDraw,
   remaining,
   poolCount,
   batch,
@@ -36,6 +39,8 @@ export function RemoteLotteryTab({
 }: {
   items: DrawItem[]
   prize: Prize
+  /** 停在簡報、過場等沒有東西可抽的環節；null 代表可以抽 */
+  offDraw: OffDraw | null
   remaining: number
   poolCount: number
   batch: number
@@ -69,8 +74,15 @@ export function RemoteLotteryTab({
         </div>
         <div className="remote-now-title">{relay.title}</div>
         {relay.step === 'finished'
-          ? <p className="remote-hint">這場已經抽完，可以切換到下一個獎項。</p>
+          ? <p className="remote-hint">{relayEndText(relay)}，可以切換到下一個獎項。</p>
           : <RelayButton className="remote-cta remote-cta-start" rollingClass="remote-cta-stop" />}
+      </section>
+      ) : offDraw ? (
+      <section className="remote-card highlight">
+        <div className="remote-card-head"><h2>目前環節</h2></div>
+        <div className="remote-now-title">{offDraw.title}</div>
+        <div className="remote-now-sub">{offDraw.hint}</div>
+        <button type="button" className="remote-cta remote-cta-start" disabled={cueBusy || !offDraw.next} onClick={() => offDraw.next?.()}>{offDraw.label}</button>
       </section>
       ) : (
       <section className="remote-card highlight">
@@ -162,7 +174,7 @@ export function RemoteLotteryTab({
               onClick={() => void item.select()}
             >
               <strong>{item.title}</strong>
-              <span>{item.done ? '已抽完' : `已抽 ${item.used}/${item.limit}`}{item.step?.kind === 'relay' && ' · 接力'}</span>
+              <span>{drawItemStatus(item)}{item.step?.kind === 'relay' && ' · 接力'}</span>
             </button>
           ))}
         </div>

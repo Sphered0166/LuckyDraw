@@ -41,6 +41,7 @@ test('分區限制與中獎次數同時生效，自動人數跟著可抽人數',
 
 test('修改分區立即影響抽獎池；儲存獎項不會弄丟分區設定', () => {
   const s = useStore.getState()
+  s.syncBatchToPrize() // 從「沒有手動調過」開始，本輪人數才會跟著可抽人數
   assert.equal(s.setPeopleZones(new Map([['3', [' 資深 ', '資深']], ['1', ['資深']], ['不存在', ['資深']]])), 1)
   assert.equal(ids(drawPool(useStore.getState(), big)), '123')
   assert.equal(useStore.getState().batch, 3)

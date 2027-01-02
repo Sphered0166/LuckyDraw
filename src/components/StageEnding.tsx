@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { useCurrentRecords } from '../hooks/useLottery'
 import { useStore } from '../store/useStore'
 
 /** 每個獎項最多列幾個名字，其餘寫成「等 N 人」 */
@@ -7,7 +8,7 @@ const NAME_LIMIT = 24
 /** 流程最後一步：抽獎結束頁。感謝詞加上各獎項的得主 */
 export function StageEnding({ title }: { title: string }) {
   const prizes = useStore((s) => s.prizes)
-  const records = useStore((s) => s.records)
+  const records = useCurrentRecords()
   const groups = useMemo(
     () => prizes
       .map((prize) => ({ prize, names: records.filter((r) => r.prizeId === prize.id).map((r) => r.person.name) }))

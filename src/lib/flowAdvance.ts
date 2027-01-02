@@ -5,13 +5,16 @@
  */
 
 import type { EventFlow, FlowStep, Phase } from '../store/types'
-import { stepPrizeIds } from './flow.ts'
+import { advanceLabel, stepPrizeIds } from './flow.ts'
 
 /** 一個獎項抽了幾份、還剩幾份 */
 export type PrizeProgress = { used: number; left: number }
 
 /** 還沒選獎項的抽獎環節：沒有東西可抽，不能拿上一個獎項來抽 */
 export const isUnassignedDraw = (step: FlowStep | null | undefined): boolean => step?.kind === 'lottery' && !step.prizeId
+
+/** 停在沒有東西可以按「開始抽獎」的環節：簡報、過場、結束頁、已收起的接力，或還沒選獎項的抽獎環節 */
+export const nothingToDraw = (step: FlowStep): boolean => step.kind !== 'lottery' || isUnassignedDraw(step)
 
 /** 目前環節的下一步；已經是最後一步、或目前不在流程的任何一步時回傳 null */
 export function nextFlowStep(flow: Pick<EventFlow, 'steps' | 'activeStepId'>): FlowStep | null {
@@ -62,7 +65,7 @@ export function flowAdvance(flow: Pick<EventFlow, 'steps' | 'activeStepId'>, pro
  */
 export function isStandby(phase: Phase, step: FlowStep | null, selectedPlaced: boolean): boolean {
   if (phase !== 'idle') return false
-  return step ? step.kind !== 'lottery' || isUnassignedDraw(step) : selectedPlaced
+  return step ? nothingToDraw(step) : selectedPlaced
 }
 
 /**
@@ -72,6 +75,26 @@ export function isStandby(phase: Phase, step: FlowStep | null, selectedPlaced: b
 export function canMoveOn(at: { phase: Phase; canDraw: boolean; step: FlowStep | null; prizeId: string; target: FlowStep | null }): boolean {
   if (at.phase === 'rolling' || at.canDraw || !at.target) return false
   return !at.step || (at.step.kind === 'lottery' && at.step.prizeId === at.prizeId)
+}
+
+/** 推進流程的按鈕文字；大螢幕、控制台與手機都用這一個。step 是目前停在哪一步（直接播放素材庫的 PPT 也算） */
+export function advanceText({ target, inFlow, resuming }: FlowAdvance, step: FlowStep | null): string {
+  if (!target) return '流程已結束'
+  if (inFlow || step || target.kind === 'ending') return advanceLabel(target)
+  return resuming ? '接續流程 →' : '開始流程 →'
+}
+
+/**
+ * 大螢幕按 ↑ / ↓ 要選第幾個抽獎項目（清單見 useDrawItems，沒排進流程的獎項在最後面）。
+ * 停在簡報、過場等環節時，從那個位置往前或往後找，不是跳到清單的頭尾。
+ */
+export function nextDrawIndex(items: readonly { step: FlowStep | null; active: boolean }[], flow: Pick<EventFlow, 'steps' | 'activeStepId'>, delta: -1 | 1): number {
+  const current = items.findIndex((item) => item.active)
+  if (current >= 0) return (current + delta + items.length) % items.length
+  const here = flow.steps.findIndex((step) => step.id === flow.activeStepId)
+  const positions = items.map(({ step }) => (step ? flow.steps.findIndex((s) => s.id === step.id) : Infinity))
+  const near = here < 0 ? -1 : delta > 0 ? positions.findIndex((at) => at > here) : positions.filter((at) => at < here).length - 1
+  return near >= 0 ? near : delta > 0 ? 0 : items.length - 1
 }
 
 /**

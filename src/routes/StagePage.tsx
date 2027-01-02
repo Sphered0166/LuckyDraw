@@ -3,12 +3,12 @@ import { Link } from 'react-router-dom'
 import { useStore, roundCount, prizeLimit } from '../store/useStore'
 import { useLive } from '../store/live'
 import { useRelaySession, useRelaySync } from '../store/relay'
-import { useDrawItems, usePool, useCurrentPrize, useEffectiveBatch, useGiftOnTurn, useUsedCounts } from '../hooks/useLottery'
+import { useDrawItems, usePool, useCurrentPrize, useCurrentRecords, useEffectiveBatch, useGiftOnTurn, useRoundWinners, useUsedCounts } from '../hooks/useLottery'
 import { useAssetUrl } from '../hooks/useAssetUrl'
 import { useBgm } from '../hooks/useBgm'
 import { reloadFromSource, useStorage } from '../lib/persist'
-import { activeFlowStep, advanceLabel, startIndexOf, stepOfPrize, stepTitle } from '../lib/flow'
-import { canMoveOn, isStandby, isUnassignedDraw } from '../lib/flowAdvance'
+import { activeFlowStep, startIndexOf, stepOfPrize, stepTitle } from '../lib/flow'
+import { advanceText, canMoveOn, isStandby, isUnassignedDraw, nextDrawIndex } from '../lib/flowAdvance'
 import { useFlowAdvance } from '../hooks/useFlowAdvance'
 import { cueFlowStep, prepareDraw } from '../lib/flowCue'
 import { eventsUrl, setDisplayTarget } from '../lib/api'
@@ -81,6 +81,9 @@ export default function StagePage() {
   const syncBatchToPrize = useStore((s) => s.syncBatchToPrize)
   const rosterHasId = useStore((s) => s.roster.hasId)
 
+  /** 顯示得主名字時用這兩份：中獎後才更正的姓名、部門也要是對的 */
+  const namedRecords = useCurrentRecords()
+  const roundWinners = useRoundWinners()
   const usedCounts = useUsedCounts()
   const prize = useCurrentPrize()
   const pool = usePool(prize)
@@ -272,12 +275,13 @@ export default function StagePage() {
    * 推進流程要去哪一步：在流程中是下一步；還沒進流程（例如程式剛重開）時照抽獎進度接續。flowTarget 為 null 代表流程已經結束。
    * inFlow：目前環節是不是流程裡的一步（直接播放素材庫的 PPT 時不是）；resuming：從中途接續，不是從第一步開始
    */
-  const { target: flowTarget, inFlow, resuming } = useFlowAdvance()
+  const advance = useFlowAdvance()
+  const { target: flowTarget, inFlow, resuming } = advance
   /** 這個獎項已經抽不了（抽完、沒有人可抽）：按鈕改成推進流程 */
   const moveOn = canMoveOn({ phase, canDraw, step: flowStep, prizeId: prize.id, target: flowTarget })
   const outsideFlow = !inFlow && !flowStep
   const moveOnHint = `按空格鍵或點選，${!outsideFlow ? '進入下一環節' : resuming ? '接續流程' : '開始流程'}`
-  const flowLabel = !outsideFlow || flowTarget?.kind === 'ending' ? advanceLabel(flowTarget) : resuming ? '接續流程 →' : '開始流程 →'
+  const flowLabel = advanceText(advance, flowStep)
 
   const preparingDraw = useRef(false)
   const handleDraw = useCallback(async () => {
@@ -313,10 +317,9 @@ export default function StagePage() {
   /** ↑ / ↓ 依流程順序切換抽獎環節（跳過 PPT 與過場） */
   const stepPrize = useCallback((delta: -1 | 1) => {
     if (phase === 'rolling' || !items.length) return
-    const current = items.findIndex((item) => item.active)
-    const next = current < 0 ? (delta > 0 ? 0 : items.length - 1) : (current + delta + items.length) % items.length
-    if (next !== current) void items[next].select()
-  }, [phase, items])
+    const next = items[nextDrawIndex(items, flow, delta)]
+    if (!next.active) void next.select()
+  }, [phase, items, flow])
 
   /* ---------------- 抽中後全螢幕名單狀態（同步派生，杜絕 rolling -> done 閃斷 1 幀解除安裝影片） ---------------- */
   const [dismissedRoundId, setDismissedRoundId] = useState<string | null>(null)
@@ -417,8 +420,8 @@ export default function StagePage() {
 
   /** 目前展示獎項的歷史中獎名單（點回已抽完獎項時自動回顯，不再空白） */
   const prizeWinners = useMemo(
-    () => records.filter((r) => r.prizeId === displayPrize.id).map(winnerOf),
-    [records, displayPrize.id],
+    () => namedRecords.filter((r) => r.prizeId === displayPrize.id).map(winnerOf),
+    [namedRecords, displayPrize.id],
   )
   /** 分幾輪抽的多種獎品：這一輪會抽到（揭曉後是剛抽出）的獎品，列在側欄的獎項下方 */
   const roundGifts = useMemo(() => {
@@ -435,7 +438,7 @@ export default function StagePage() {
   const roundGift = giftOnTurn || (phase === 'done' && roundGifts?.length === 1) ? roundGifts?.[0] : undefined
   const reviewingWinners = !standby && phase === 'idle' && remaining === 0 && prizeWinners.length > 0
 
-  const activeNames: Winner[] = phase === 'done' ? snapshot.winners : rollingNames
+  const activeNames: Winner[] = phase === 'done' ? roundWinners : rollingNames
   const wallViewportRef = useRef<HTMLDivElement>(null)
   const [wallViewport, setWallViewport] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
   const isWinnerWall = phase === 'done' || reviewingWinners
@@ -580,9 +583,9 @@ export default function StagePage() {
 
   const showcasePeople = useMemo<Winner[]>(() => {
     if (reviewingWinners) return prizeWinners
-    if (phase === 'done') return snapshot.winners
+    if (phase === 'done') return roundWinners
     return rollingNames
-  }, [reviewingWinners, prizeWinners, phase, snapshot.winners, rollingNames])
+  }, [reviewingWinners, prizeWinners, phase, roundWinners, rollingNames])
 
   const showcaseActive =
     isTierFullscreenRolling
@@ -1071,7 +1074,7 @@ export default function StagePage() {
                 : !canDraw
                   ? blockReason
                   : standby
-                    ? flowTarget ? flowLabel : '流程已結束'
+                    ? flowLabel
                   : phase === 'done'
                     ? '✦ 繼續抽獎'
                     : '✦ 開始抽獎'}

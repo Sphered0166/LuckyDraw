@@ -6,7 +6,7 @@
  * 獎品說明不跟著換：那是當時實際抽到的東西。作廢的記錄只換獎項名稱。
  */
 
-import type { Person, Prize, WinRecord } from '../store/types'
+import type { Person, Prize, WinRecord, Winner } from '../store/types'
 
 type Current = { people: readonly Person[]; prizes: readonly Pick<Prize, 'id' | 'name'>[] }
 
@@ -26,4 +26,18 @@ export function currentRecords<T extends WinRecord>(records: readonly T[], { peo
     const person = now && (now.name !== record.person.name || now.dept !== record.person.dept) ? { ...record.person, name: now.name, dept: now.dept } : record.person
     return prizeName === record.prizeName && person === record.person ? record : { ...record, prizeName, person }
   })
+}
+
+/** 揭曉畫面上的得主換上現在的姓名與部門。都沒有變時回傳原本的陣列，畫面不必重排 */
+export function currentWinners(winners: Winner[], people: readonly Person[]): Winner[] {
+  if (!winners.length) return winners
+  const byId = new Map(people.map((p) => [p.id, p]))
+  let changed = false
+  const next = winners.map((winner) => {
+    const now = byId.get(winner.id)
+    if (!now || (now.name === winner.name && now.dept === winner.dept)) return winner
+    changed = true
+    return { ...winner, name: now.name, dept: now.dept }
+  })
+  return changed ? next : winners
 }

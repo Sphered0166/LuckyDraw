@@ -142,3 +142,36 @@ test('匯入時把名單整份換掉：沒手動調過的本輪人數跟著新�
   s().swapPeople(s().people.map((p) => p.id), crowd(12, 1000))
   assert.equal(s().batch, 12)
 })
+
+test('調整每輪上限或中獎次數：沒手動調過的本輪人數跟著變，調回來也會變回來；手動調過的保留', () => {
+  s().setSelectedPrize('d')
+  assert.equal(s().batch, 30)
+  s().updateDraw({ batchMax: 5 })
+  assert.equal(s().batch, 5)
+  s().updateDraw({ batchMax: 30 })
+  assert.equal(s().batch, 30)
+
+  // 100 人只剩 1 人沒中過：放寬成每人 2 次後又抽得出整輪
+  s().pushRecords(round('c', 25))
+  s().applyRemote({ people: s().people.slice(0, 26) })
+  s().setSelectedPrize('d')
+  assert.equal(s().batch, 1)
+  s().updateDraw({ maxWinsPerPerson: 2 })
+  assert.equal(s().batch, 26)
+
+  s().setBatch(3)
+  s().updateDraw({ batchMax: 20 })
+  s().updateDraw({ confetti: false })
+  assert.equal(s().batch, 3, '手動調過')
+})
+
+test('調整分區：手動調過的本輪人數保留；沒調過的跟著可抽人數', () => {
+  s().setSelectedPrize('d')
+  s().setBatch(5)
+  s().setPeopleZones(new Map([['e1', ['新人']]]))
+  assert.equal(s().batch, 5, '改一個人的分區')
+  s().setPrizeZones('d', ['新人'])
+  assert.equal(s().batch, 1, '只剩 1 人可抽：收斂')
+  s().setPeopleZones(new Map([['e2', ['新人']], ['e3', ['新人']]]))
+  assert.equal(s().batch, 3)
+})

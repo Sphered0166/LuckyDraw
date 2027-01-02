@@ -4,7 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canMoveOn, flowAdvance, flowStart, isStandby, isUnassignedDraw, nextFlowStep, resumeFlowStep } from '../src/lib/flowAdvance.ts'
+import { drawItemStatus } from '../src/lib/flow.ts'
+import { advanceText, canMoveOn, flowAdvance, flowStart, isStandby, isUnassignedDraw, nextDrawIndex, nextFlowStep, nothingToDraw, resumeFlowStep } from '../src/lib/flowAdvance.ts'
 
 const base = { title: '', slideAssetIds: [], sourcePages: [], pptxAssetId: null, nativePlayback: false, prizeId: null }
 const slides = (id) => ({ ...base, id, kind: 'slides', title: id })
@@ -120,4 +121,37 @@ test('選中的獎項沒排進流程：停在過場時是推進流程，不會�
   assert.equal(canMoveOn({ ...at, target: null }), false, '流程已經走完')
   assert.equal(canMoveOn({ ...at, step: steps[1], prizeId: 'c' }), true, '在自己的環節抽完')
   assert.equal(canMoveOn({ ...at, step: steps[1] }), false, '環節的獎項不是選中的獎項')
+})
+
+test('控制台與手機：停在沒有東西可抽的環節時只能推進流程，按鈕文字和大螢幕一致', () => {
+  const ending = { ...base, id: 'ending', kind: 'ending' }
+  for (const step of [steps[0], steps[2], steps[4], ending, lottery('blank', null)]) assert.equal(nothingToDraw(step), true, step.id)
+  assert.equal(nothingToDraw(steps[1]), false, '選好獎項的抽獎環節')
+
+  assert.equal(advanceText(advance({ c: 10 }, 'show'), steps[2]), '下一環節 →')
+  assert.equal(advanceText(advance({}), null), '開始流程 →')
+  assert.equal(advanceText(advance({ c: 30 }), null), '接續流程 →')
+  assert.equal(advanceText(advance({ c: 30 }, 'deck:x'), slides('deck:x')), '下一環節 →', '直接播放素材庫的 PPT')
+  assert.equal(advanceText(advance({}, 'ending', [lottery('L-a', 'a'), ending]), ending), '流程已結束')
+  assert.equal(advanceText(advance({}, 'L-a', [lottery('L-a', 'a'), ending]), steps[5]), '結束抽獎 →')
+})
+
+test('大螢幕按 ↑ / ↓：停在過場時找前後最近的抽獎環節，不是跳到清單頭尾', () => {
+  /** 清單：流程的抽獎環節，最後面是沒排進流程的加碼獎 */
+  const items = [...steps.filter((x) => x.kind === 'lottery' || x.kind === 'relay'), null]
+  const go = (activeStepId, delta) => {
+    const list = items.map((step) => ({ step, active: !!step && step.id === activeStepId }))
+    return items[nextDrawIndex(list, { steps, activeStepId }, delta)]?.id ?? '加碼獎'
+  }
+  assert.deepEqual([go('show', 1), go('show', -1)], ['L-b', 'L-c'], '過場在三等獎與二等獎之間')
+  assert.deepEqual([go('open', 1), go('open', -1)], ['L-c', '加碼獎'], '前面沒有抽獎環節：繞到最後')
+  assert.deepEqual([go('end', 1), go('end', -1)], ['加碼獎', 'L-a'])
+  assert.deepEqual([go('L-b', 1), go('L-b', -1)], ['R', 'L-c'], '在抽獎環節時照舊')
+  assert.deepEqual([go(null, 1), go(null, -1)], ['L-c', '加碼獎'], '還沒進流程')
+})
+
+test('獎項切換的進度：接力沒抽完就結束，不能寫成已抽完', () => {
+  assert.equal(drawItemStatus({ used: 1, limit: 3, done: true }), '已結束 1/3')
+  assert.equal(drawItemStatus({ used: 3, limit: 3, done: true }), '已抽完')
+  assert.equal(drawItemStatus({ used: 1, limit: 3, done: false }), '已抽 1/3')
 })

@@ -153,7 +153,7 @@ export default function AdminPage() {
           <div className="live-line">
             <i className={`link-dot${stageOnline ? ' online' : ''}`} />
             大螢幕{stageOnline ? '已連線' : '未連線'}
-            {phase !== 'idle' && <span style={{ color: 'var(--gold)' }}>· 抽獎中</span>}
+            {phase !== 'idle' && <span style={{ color: 'var(--gold)' }}>· {phase === 'rolling' ? '抽獎中' : '已揭曉'}</span>}
           </div>
           {remoteCount > 0 && (
             <div className="live-line">

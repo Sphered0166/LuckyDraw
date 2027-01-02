@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useStore } from '../store/useStore'
 import { useLive } from '../store/live'
-import {
+import { relayEndText,
   canContinueRelay,
   defaultRelayConfig,
   isOpenRelay,
@@ -139,7 +139,7 @@ function Running({ session, next }: { session: RelaySession; next: (() => void) 
   return (
     <>
       <Section
-        title={`${session.title} · ${STEP_TEXT[session.step]}`}
+        title={`${session.title} · ${finished ? relayEndText(session) : STEP_TEXT[session.step]}`}
         sub={`${ORDER_LABELS[session.order]} · ${session.zone === null ? '不分區' : zoneLabel(session.zone)}`}
         actions={
           finished ? (
