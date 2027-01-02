@@ -115,6 +115,11 @@ export function createLiveTransport<T>(channelName: string, clientId: string): L
         /* 忽略壞訊息 */
       }
     })
+    // 大螢幕要聽的資料通知也從這一條轉發，不另外開連線：
+    // 瀏覽器對同一台伺服器最多 6 條連線，長期占滿之後連存檔與開獎都送不出去
+    for (const type of ['records-cleared', 'flow-changed']) {
+      source.addEventListener(type, () => window.dispatchEvent(new CustomEvent(`lucky-night:${type}`)))
+    }
     source.addEventListener('updater', (e: MessageEvent) => {
       try {
         const detail = JSON.parse(String(e.data || '{}'))

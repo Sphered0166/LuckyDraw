@@ -11,7 +11,7 @@ import { activeFlowStep, startIndexOf, stepOfPrize, stepTitle } from '../lib/flo
 import { advanceText, canMoveOn, isStandby, isUnassignedDraw, nextDrawIndex } from '../lib/flowAdvance'
 import { useFlowAdvance } from '../hooks/useFlowAdvance'
 import { cueFlowStep, prepareDraw } from '../lib/flowCue'
-import { eventsUrl, setDisplayTarget } from '../lib/api'
+import { setDisplayTarget } from '../lib/api'
 import { backgroundStyle } from '../lib/theme'
 import { playSfx, unlockAudio } from '../lib/audio'
 import { sample } from '../lib/random'
@@ -112,18 +112,16 @@ export default function StagePage() {
   useRelaySync()
   const relay = useRelaySession()
 
-  // 同機清空由會話廣播即時送達；跨裝置由 SSE 通知，輪詢資料變化作為斷線備援。
+  // 同機清空由會話廣播即時送達；跨裝置由伺服器通知（見 liveTransport），輪詢資料變化作為斷線備援。
   useEffect(() => {
-    if (storageMode !== 'json' || typeof EventSource === 'undefined') return
-    const source = new EventSource(eventsUrl())
+    if (storageMode !== 'json') return
     const onClear = () => resetLive()
     const onFlow = () => { void reloadFromSource() }
-    source.addEventListener('records-cleared', onClear)
-    source.addEventListener('flow-changed', onFlow)
+    window.addEventListener('lucky-night:records-cleared', onClear)
+    window.addEventListener('lucky-night:flow-changed', onFlow)
     return () => {
-      source.removeEventListener('records-cleared', onClear)
-      source.removeEventListener('flow-changed', onFlow)
-      source.close()
+      window.removeEventListener('lucky-night:records-cleared', onClear)
+      window.removeEventListener('lucky-night:flow-changed', onFlow)
     }
   }, [storageMode, resetLive])
 

@@ -152,6 +152,7 @@ async function device(role, ip) {
   const stopLive = app.useLive.getState().init(role)
   Object.assign(d, {
     app,
+    window,
     setHidden(hidden) {
       document.hidden = hidden
       document.dispatchEvent(new Event('visibilitychange'))
@@ -331,6 +332,19 @@ test('清空記錄後，資料較舊的裝置不會把舊記錄帶回來', { tim
   await until(() => readFile('records').length > 0, '新一輪寫入')
   assert.equal(readFile('records').length, 5)
   assert.ok(winnersUnique())
+})
+
+test('清空記錄與流程改變的通知走共用的即時連線：大螢幕不必另外開一條', { timeout: 20000 }, async () => {
+  const stage = await device('stage')
+  const got = []
+  for (const type of ['records-cleared', 'flow-changed']) stage.window.addEventListener(`lucky-night:${type}`, () => got.push(type))
+  await drawOnce(stage)
+  await until(() => readFile('records').length === 5, '寫入得主')
+  const patch = (body) => fetch(`${base}/api/state`, { method: 'PATCH', body: JSON.stringify(body) })
+  await patch({ records: [], voided: [] })
+  await until(() => got.includes('records-cleared'), '收到清空通知')
+  await patch({ settings: { flow: { ...readFile('settings').flow, slideIndex: 0 } } })
+  await until(() => got.includes('flow-changed'), '收到流程通知')
 })
 
 test('資料檔損壞時使用上一份備份，不換成示範資料', async () => {
