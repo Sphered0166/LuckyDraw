@@ -167,7 +167,13 @@ jobs:
             ('- SHA256：`{0}`' -f $env:SHA256_HASH)
           ) -join "`n"
 
-          $body = if ([string]::IsNullOrWhiteSpace($generated)) {
+          # docs/releases/<標籤>.md 有寫說明時以它為準；沒有才用自動產生的變更記錄
+          $customNotes = Join-Path 'docs/releases' "$env:RELEASE_TAG.md"
+          $body = if (Test-Path -LiteralPath $customNotes) {
+            [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $customNotes)).
+              Replace('{{INSTALLER}}', $env:INSTALLER_NAME).
+              Replace('{{SHA256}}', $env:SHA256_HASH)
+          } elseif ([string]::IsNullOrWhiteSpace($generated)) {
             "## ✨ $env:RELEASE_TAG 發布$checksumSection"
           } else {
             "$($generated.TrimEnd())$checksumSection"
